@@ -18,7 +18,7 @@
 ;;; A function entered and not yet returned from: its word, whether it runs as compiled code, and
 ;;; if it does not, where in its bytecode it is, and its words: `count` from `words` have values;
 ;;; and the record of the call of the runtime from compiled code it is inside, or 0.
-(defstruct Activation [(function i64) (compiled bool) (at i64) (words (ptr i64)) (count i64) (outer u64)])
+(defstruct Activation [(function i64) (compiled bool) (at i64) (words (ptr i64)) (count i64) (outer u64) (instead bool)])
 (defstruct Frames [(started bool) (records (ArrayList u64)) (stack stack/Stack) (codes code/Codes) (known (ArrayList Known))
                    (activations (ArrayList Activation))])
 (def the-frames (var-static Frames (zeroed Frames)))
@@ -57,8 +57,8 @@
     r))
 
 ;;; ---- activations ------------------------------------------------------------------------------
-(defn activate! [(function i64) (compiled bool)] (-> i64)
-  (let [f (frames)] (push! (field f activations) (Activation :function function :compiled compiled :at 0 :words (p/cast (ptr i64) 0) :count 0 :outer (compiled-record))) (- (len (.activations f)) 1)))
+(defn activate! [(function i64) (compiled bool) (instead bool)] (-> i64)
+  (let [f (frames)] (push! (field f activations) (Activation :function function :compiled compiled :at 0 :words (p/cast (ptr i64) 0) :count 0 :outer (compiled-record) :instead instead)) (- (len (.activations f)) 1)))
 (defn deactivate! [] (-> void) (pop! (field (frames) activations)) (do))
 (defn at! [(activation i64) (at i64) (count i64)] (-> void)
   (let [x (elem (field (frames) activations) activation)] (set! (.at x) at) (set! (.count x) count)))

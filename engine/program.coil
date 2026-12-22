@@ -55,7 +55,7 @@
     (set! (.compiler p) (compile/compiler l))
     (compile/program! (field p compiler) (p/cast u64 (field p depth)) (field p limit)
                       (p/cast u64 (p/cast (ptr i8) (fnptr-of overflow))) (p/cast u64 (p/cast (ptr i8) (fnptr-of entered)))
-                      (p/cast u64 (p/cast (ptr i8) (fnptr-of missed))) (p/cast u64 (field p left)))
+                      (p/cast u64 (p/cast (ptr i8) (fnptr-of resume))) (p/cast u64 (field p left)))
     (set! (.left p) -1)
     (set! (.words p) (p/cast (ptr i64) (heap/memory! (* 8 WORDS))))
     (set! (.way p) COMPILED)
@@ -109,18 +109,22 @@
 (defn entered :cc (cc/NativeCc::C) [(record u64) (words (ptr i64)) (word i64) (n i64)] (-> i64)
   (frames/from! record)
   (let [r (enter-with! (program) (code-of word) word words n)] (frames/back!) r))
-;;; Called by better code of `word`, through a door, for an operation it was not made for: done in
-;;; the runtime, as first code does it; and counted, so that the function's code is made again
-;;; where that comes often, from the start the next time it is entered.
-(defn missed :cc (cc/NativeCc::C) [(record u64) (operation i64) (site (ptr i64)) (x (ptr i64)) (count i64) (word i64)] (-> i64)
+;;; Called by better code of `word`, through a door, where it meets a case it was not made for: the
+;;; function goes on as bytecode from instruction `at`, with the words of its places, in place of
+;;; that code, whose frame stays till it gives what this gives. Counted, so that the function's code
+;;; is made again where that comes often, from the start the next time it is entered.
+(defn resume :cc (cc/NativeCc::C) [(record u64) (words (ptr i64)) (at i64) (word i64)] (-> i64)
+  (frames/from! record)
   (let [c (code-of word) p (program)]
-    (set! (.misses c) (+ (.misses c) 1))
-    (when (and (> (.misses c) MISSES) (< (.remade c) REMADE) (= (.level c) compile/BETTER))
-      (set! (.misses c) 0)
-      (set! (.remade c) (+ (.remade c) 1))
-      (set! (.level c) -1)
-      (set! (.entry c) (compile/stub (field p compiler))))
-    (let [operate (.operate (.language (.compiler p)))] (operate record operation site x count))))
+    (missed! p c)
+    (let [r (as-bytecode! p c word words at true)] (frames/back!) r)))
+(defn missed! [(p (ptr Program)) (c (ptr Compiled))] (-> void)
+  (set! (.misses c) (+ (.misses c) 1))
+  (when (and (> (.misses c) MISSES) (< (.remade c) REMADE) (= (.level c) compile/BETTER))
+    (set! (.misses c) 0)
+    (set! (.remade c) (+ (.remade c) 1))
+    (set! (.level c) -1)
+    (set! (.entry c) (compile/stub (field p compiler)))))
 ;;; Called by compiled code, through a door, where one more function would be more than there may be:
 ;;; by the function that would be one more, as it begins, so that what fails is the call of it, and
 ;;; where the program is begins with the frame that called it.
@@ -154,28 +158,44 @@
     (frames/entered! was)
     r))
 (defn interpreted! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (words (ptr i64))] (-> i64)
+  (when (and (> (.limit p) 0) (>= (.depth p) (.limit p))) (fail/stop! (.beyond p)))
+  (set! (.depth p) (+ (.depth p) 1))
+  (as-bytecode! p c word words -1 false))
+;;; Function `c` as bytecode, from the start (`from` -1) or from an instruction with the words of all
+;;; its places, counted as entered already; `instead` of the compiled code that has the frame inside
+;;; which it runs.
+(defn as-bytecode! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (words (ptr i64)) (from i64) (instead bool)] (-> i64)
   (when (not (.encoded c))
     (set! (.chunk c) (bytecode/encode (load (.format p)) (.function c)))
     (set! (.encoded c) true))
-  (when (and (> (.limit p) 0) (>= (.depth p) (.limit p))) (fail/stop! (.beyond p)))
-  (set! (.depth p) (+ (.depth p) 1))
-  (let [activation (frames/activate! word false)
+  (let [activation (frames/activate! word false instead)
         hot (if (= (.way p) TIERS) (.hot p) 0)
-        (mut r) (interpret/run (.format p) (field c chunk) words activation hot -1) (mut going) true]
+        (mut r) (interpret/run (.format p) (field c chunk) words activation hot from) (mut going) true]
     ; A hot loop goes on in code of its own: which returns, as the function would, and counts it as
     ; returned from; or leaves the loop, where bytecode goes on.
     (while going
       (let [at (interpret/taken!)]
         (if (< at 0)
             (do (set! (.depth p) (- (.depth p) 1)) (set! going false))
-            (let [places (interpret/places) v (looped! p c word activation at (interpret/until) places) left (.left p)]
+            (let [places (interpret/places) until (interpret/until) v (looped! p c word activation at until places) left (.left p)]
               (set! (.left p) -1)
               (if (< left 0)
                   (do (set! r v) (set! going false))
-                  (do (frames/interpreted! activation)
+                  (do (when (and (>= left at) (<= left until)) (missed-loop! c at))
+                      (frames/interpreted! activation)
                       (set! r (interpret/run (.format p) (field c chunk) places activation hot left))))))))
     (frames/deactivate!)
     r))
+;;; Code of the loop of `c` at `at` left in the middle, where it met a case it was not made for: where
+;;; that comes often, it is made again the next time.
+(defn missed-loop! [(c (ptr Compiled)) (at i64)] (-> void)
+  (set! (.misses c) (+ (.misses c) 1))
+  (when (and (> (.misses c) MISSES) (< (.remade c) REMADE))
+    (set! (.misses c) 0)
+    (set! (.remade c) (+ (.remade c) 1))
+    (let [(mut kept) (ArrayList::new [Entered] (malloc-allocator))]
+      (for [e (.loops c)] (when (!= (.at e) at) (push! (mut kept) e)))
+      (set! (.loops c) kept))))
 ;;; A loop of `c`, run as bytecode, that has gone round HOT times goes on in better code of the loop
 ;;; alone, from instruction `at` to `until`, with the words of its places.
 (defn looped! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (activation i64) (at i64) (until i64) (places (ptr i64))] (-> i64)
@@ -198,11 +218,16 @@
     ; frame of compiled code it was entered from (`outer`), or outside them all.
     (for [i (range 0 (len all))]
       (let [x (get all (- (len all) 1 i)) c (code-of (.function x))]
-        (when (not (.compiled x))
-          (while (and (< k (len compiled)) (inner? (get compiled k) (.outer x)))
-            (compiled-where! (mut out) (get compiled k))
-            (set! k (+ k 1)))
-          (push! (mut out) (Where :function (.function x) :line (get (.lines (.chunk c)) (.at x)))))))
+        (while (and (< k (len compiled)) (inner? (get compiled k) (.outer x)))
+          (compiled-where! (mut out) (get compiled k))
+          (set! k (+ k 1)))
+        ; One in code of a loop has a frame of that inside.
+        (when (not (.compiled x)) (push! (mut out) (Where :function (.function x) :line (get (.lines (.chunk c)) (.at x)))))
+        ; The frame of the code it is in place of is no more where the function is.
+        (when (.instead x)
+          (when (or (>= k (len compiled)) (!= (.function (get compiled k)) (.function x)))
+            (panic "a function goes on as bytecode in place of code that has no frame"))
+          (set! k (+ k 1)))))
     (for [i (range k (len compiled))] (compiled-where! (mut out) (get compiled i)))
     out))
 ;;; Whether frame `f` is inside the one that called the runtime with `record` (where that is 0,

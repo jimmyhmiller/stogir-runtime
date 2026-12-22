@@ -33,7 +33,7 @@
 ;;; what is called where there would be more; and `stub`, the address of what calls a function for
 ;;; compiled code where it has no code of its own to be called at yet.
 (defstruct Compiler [(language Language) (maker (ptr code/Maker)) (runtime (ArrayList u32)) (operate u32)
-                     (depth u64) (limit (ptr i64)) (overflow u32) (stub u64) (missed u32) (left u64)])
+                     (depth u64) (limit (ptr i64)) (overflow u32) (stub u64) (resume u32) (left u64)])
 ;;; Each is called through a door (engine/frames.coil), which is what the symbol is of.
 (defn compiler [(l Language)] (-> Compiler)
   (let [m (code/maker) (mut runtime) (ArrayList::new [u32] (malloc-allocator)) called (.called l) counts (.counts l)]
@@ -41,19 +41,20 @@
       (push! (mut runtime) (door! m (format (malloc-allocator) "runtime-{}" i) (p/cast u64 (called i)) (counts i))))
     (Compiler :language l :maker m :runtime runtime :operate (door! m "operate" (p/cast u64 (p/cast (ptr i8) (.operate l))) 4)
               ; Till the program says otherwise, a count of its own, and no limit.
-              :depth (p/cast u64 (zeroed-words 2)) :limit (p/index (p/cast (ptr i64) (zeroed-words 2)) 1) :overflow (: 0 u32) :stub (: 0 u64) :missed (: 0 u32) :left (p/cast u64 (zeroed-words 1)))))
+              :depth (p/cast u64 (zeroed-words 2)) :limit (p/index (p/cast (ptr i64) (zeroed-words 2)) 1) :overflow (: 0 u32) :stub (: 0 u64) :resume (: 0 u32) :left (p/cast u64 (zeroed-words 1)))))
 (defn zeroed-words [(n i64)] (-> (ptr i8))
   (let [at (p/cast (ptr i64) (heap/memory! (* 8 n)))] (for [i (range 0 n)] (store! (p/index at i) 0)) (p/cast (ptr i8) at)))
-;;; What compiled code is to know of the program: see `Compiler`. `overflow`, `enter` and `missed`
+;;; What compiled code is to know of the program: see `Compiler`. `overflow`, `enter` and `resume`
 ;;; are called through doors: `overflow` with none, `enter` with the words, the code word and their
-;;; count; `missed` as `operate` is, and then the word of the function (`compile-for!`) whose better
-;;; code did not have the case that was wanted.
+;;; count; `resume`, where better code of a function meets a case it was not made for, with the
+;;; words of all its places, the instruction to go on at, and the word of the function
+;;; (`compile-for!`), and it gives what the function gives.
 ;;; `left`: the address of the word where code made for a loop alone (`compile-for!`) says where the
 ;;; function is to go on, as it leaves the loop.
-(defn program! [(c (ptr Compiler)) (depth u64) (limit (ptr i64)) (overflow u64) (enter u64) (missed u64) (left u64)] (-> void)
+(defn program! [(c (ptr Compiler)) (depth u64) (limit (ptr i64)) (overflow u64) (enter u64) (resume u64) (left u64)] (-> void)
   (let [m (.maker c)]
     (set! (.left c) left)
-    (set! (.missed c) (door! m "missed" missed 5))
+    (set! (.resume c) (door! m "resume" resume 3))
     (set! (.depth c) depth)
     (set! (.limit c) limit)
     (set! (.overflow c) (door! m "overflow" overflow 0))
@@ -65,49 +66,66 @@
     (code/name! m name (.at door))))
 
 (defstruct Compile [(b (ptr build/Builder)) (c (ptr Compiler)) (f ir/Function) (places (ArrayList u32)) (blocks (ArrayList u32)) (level i64)
-                    (owner i64) (words u32) (live (ArrayList u64)) (width i64)])
+                    (owner i64) (words u32) (live (ArrayList u64)) (width i64) (until i64)
+                    (known (ArrayList build/X)) (knows (ArrayList bool)) (since (ArrayList i64)) (preds (ArrayList i64))])
 ;;; Whether operand `j` of operation `operation` is fixed: a word in the instruction.
 (defn fixed? [(k (ptr Compile)) (operation i64) (j i64)] (-> bool) (let [is (.fixed (.language (.c k)))] (is operation j)))
 (defn use [(k (ptr Compile)) (place i64)] (-> u32) (cir/use-var! (.f (.b k)) (get (.places k) place)))
 (defn def! [(k (ptr Compile)) (place i64) (v u32)] (-> void)
   (cir-maps/track! (.maps (.b k)) v VALUE)
-  (cir/def-var! (.f (.b k)) (get (.places k) place) v))
+  (cir/def-var! (.f (.b k)) (get (.places k) place) v)
+  (set! (field k knows) place false))
+;;; What a place holds, as it was made where that is known on the way here: a number stays one, and
+;;; a truth one, so what tests it is not made; and as a value where it is not. An object stays a
+;;; value, which the collector sees where it may run. What is made from a value the collector sees
+;;; is not used past a call where it may run (cir-maps `check!`): a number is made again from the
+;;; value there.
+(defn def-x! [(k (ptr Compile)) (place i64) (x build/X)] (-> void)
+  (def! k place (.v (build/as-value (.b k) x (.yes (.language (.c k))) (.no (.language (.c k))))))
+  (when (or (= (.kind x) build/FLOAT) (= (.kind x) build/TRUTH))
+    (set! (field k known) place x)
+    (set! (field k knows) place true)
+    (set! (field k since) place (.calls (.b k)))))
+(defn use-x [(k (ptr Compile)) (place i64)] (-> build/X)
+  (if (and (get (.knows k) place) (= (get (.since k) place) (.calls (.b k)))) (get (.known k) place) (build/x build/VALUE (use k place))))
+(defn forget! [(k (ptr Compile))] (-> void) (for [i (range 0 (len (.knows k)))] (set! (field k knows) i false)))
 
-;;; Operation `i` in the runtime: its operands in words on the stack. Of better code, the case that
-;;; was wanted was not one it has, which the program is told of where it says whose code it is.
+;;; Operation `i` in the runtime: its operands in words on the stack.
 (defn operate! [(k (ptr Compile)) (i ir/Instruction)] (-> u32)
   (let [b (.b k) f (.f b) n (len (.args i)) words (cir/alloca! f (* 8 (max n 1)) 8)]
     (for [j (range 0 n)]
       (let [v (if (fixed? k (.a i) j) (cir/iconst! f (get (.args i) j)) (use k (get (.args i) j)))]
         (cir/store-mem! f words v (* 8 j) 8)
         (do)))
-    (if (and (= (.level k) BETTER) (!= (.owner k) 0))
-        (build/runtime! b (.missed (.c k)) [(cir/iconst! f (.a i)) (cir/iconst! f (p/cast i64 (.site i))) words (cir/iconst! f n) (cir/iconst! f (.owner k))])
-        (build/runtime! b (.operate (.c k)) [(cir/iconst! f (.a i)) (cir/iconst! f (p/cast i64 (.site i))) words (cir/iconst! f n)]))))
+    (build/runtime! b (.operate (.c k)) [(cir/iconst! f (.a i)) (cir/iconst! f (p/cast i64 (.site i))) words (cir/iconst! f n)])))
 
-;;; The same, by its cases, for what its site remembers.
-(defn cases! [(k (ptr Compile)) (i ir/Instruction)] (-> u32)
+;;; The same, by its cases, for what its site remembers. Where it meets a case it was not made for,
+;;; the function goes on as bytecode from this instruction (`leave!`), where the program says whose
+;;; code it is; or else does the operation in the runtime.
+(defn cases! [(k (ptr Compile)) (pc i64) (i ir/Instruction)] (-> build/X)
   (let [b (.b k) f (.f b) l (.language (.c k)) (mut x) (ArrayList::new [build/X] (malloc-allocator))
         missed (build/cold! b) done (build/meeting! b)]
     (for [j (range 0 (len (.args i)))]
-      (push! (mut x) (if (fixed? k (.a i) j) (build/word-of b (get (.args i) j)) (build/x build/VALUE (use k (get (.args i) j))))))
+      (push! (mut x) (if (fixed? k (.a i) j) (build/word-of b (get (.args i) j)) (use-x k (get (.args i) j)))))
     (let [build-operation (.build-operation l) r (build-operation b (.a i) (data (slice x)) (len x) (.site i) missed)]
       (build/give! b done r)
       (build/at! b missed)
-      (build/give! b done (build/x build/VALUE (operate! k i)))
+      (if (!= (.owner k) 0)
+          (leave! k pc)
+          (build/give! b done (build/x build/VALUE (operate! k i))))
       (build/at! b done)
       (free! (mut x))
-      (.v (build/met b done)))))
+      (build/met b done))))
 
 ;;; Whether the instruction after it is next.
 (defn instruction! [(k (ptr Compile)) (pc i64)] (-> bool)
   (let [b (.b k) f (.f b) i (get (.code (.f k)) pc) o (.op i)]
     (cond
-      (= o ir/CONSTANT) (def! k (.to i) (cir/iconst! f (.word i)))
-      (= o ir/MOVE) (def! k (.to i) (use k (.a i)))
-      (= o ir/OPERATE) (def! k (.to i) (if (= (.level k) BETTER) (cases! k i) (operate! k i)))
+      (= o ir/CONSTANT) (def-x! k (.to i) (build/word-of b (.word i)))
+      (= o ir/MOVE) (def-x! k (.to i) (use-x k (.a i)))
+      (= o ir/OPERATE) (if (= (.level k) BETTER) (def-x! k (.to i) (cases! k pc i)) (def! k (.to i) (operate! k i)))
       (= o ir/BRANCH)
-        (let [truth (.build-truth (.language (.c k))) t (truth b (build/x build/VALUE (use k (.a i))))]
+        (let [truth (.build-truth (.language (.c k))) t (truth b (use-x k (.a i)))]
           (cir/condbr! f (.v t) (get (.blocks k) (+ pc 1)) (get (.blocks k) (.b i))))
       (= o ir/JUMP) (cir/br! f (get (.blocks k) (.a i)))
       (= o ir/RETURN) (do (deeper! k -1) (cir/ret1! f (use k (.a i))))
@@ -140,6 +158,8 @@
 (defn live? [(k (ptr Compile)) (pc i64) (place i64)] (-> bool)
   (!= (& (get (.live k) (+ (* pc (.width k)) (/ place 64))) (<< (: 1 u64) (cast u64 (% place 64)))) (: 0 u64)))
 
+;;; Whether the instruction after `i` may be next.
+(defn follows? [(i ir/Instruction)] (-> bool) (not (or (= (.op i) ir/JUMP) (= (.op i) ir/RETURN))))
 ;;; Where instruction `i`, at `pc`, may go next.
 (defn targets [(i ir/Instruction) (pc i64)] (-> (ArrayList i64))
   (let [(mut out) (ArrayList::new [i64] (malloc-allocator)) o (.op i)]
@@ -148,17 +168,31 @@
           (= o ir/RETURN) (do)
           :else (push! (mut out) (+ pc 1)))
     out))
-;;; A block that leaves the code of a loop for instruction `pc`: what is in each place that is wanted
-;;; from there on, and in the others no value (the collector looks at them all).
+;;; A block that leaves the code of a loop for instruction `pc`.
 (defn left! [(k (ptr Compile)) (pc i64)] (-> u32)
-  (let [b (.b k) f (.f b) to (build/block! b)]
+  (let [b (.b k) to (build/block! b)]
     (build/at! b to)
-    (for [place (range 0 (.places (.f k)))]
-      (cir/store-mem! f (.words k) (if (live? k pc place) (use k place) (cir/iconst! f heap/ABSENT)) (* 8 place) 8)
-      (do))
-    (cir/store-mem! f (cir/iconst! f (p/cast i64 (.left (.c k)))) (cir/iconst! f pc) 0 8)
-    (cir/ret1! f (cir/iconst! f heap/ABSENT))
+    (leave! k pc)
     to))
+;;; From here the function goes on as bytecode at instruction `pc`, given what is in each place that
+;;; is wanted from there on, and in the others no value (the collector looks at them all). Code of a
+;;; loop puts them back in its words and says where (`left`); other code has the program go on.
+(defn leave! [(k (ptr Compile)) (pc i64)] (-> void)
+  (let [b (.b k) f (.f b) g (.f k) loop (>= (.until k) 0)
+        words (if loop (.words k) (cir/alloca! f (* 8 (max 1 (.places g))) 8))]
+    (for [place (range 0 (.places g))]
+      (cir/store-mem! f words (if (live? k pc place) (use k place) (cir/iconst! f heap/ABSENT)) (* 8 place) 8)
+      (do))
+    (if loop
+        (do (cir/store-mem! f (cir/iconst! f (p/cast i64 (.left (.c k)))) (cir/iconst! f pc) 0 8)
+            (cir/ret1! f (cir/iconst! f heap/ABSENT)))
+        (let [was (.now b)]
+          (set! (.now b) pc)
+          ; After this call no code goes on.
+          (let [calls (.calls b)]
+            (cir/ret1! f (build/runtime! b (.resume (.c k)) [words (cir/iconst! f pc) (cir/iconst! f (.owner k))]))
+            (set! (.calls b) calls))
+          (set! (.now b) was)))))
 ;;; One more function is entered, or one fewer (`by`): of all there are, as the program counts them.
 (defn deeper! [(k (ptr Compile)) (by i64)] (-> void)
   (let [f (.f (.b k)) at (cir/iconst! f (p/cast i64 (.depth (.c k)))) d (cir/load-mem! f cop/T-I64 at 0 8 false)]
@@ -193,10 +227,11 @@
         maps (code/mapping! (.maker c) f level)
         (mut sites) (ArrayList::new [i64] heap)
         (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps
-                                     :now -1 :sites (p/cast (ptr (ArrayList i64)) (mut sites)))
+                                     :now -1 :sites (p/cast (ptr (ArrayList i64)) (mut sites)) :gives (build/no-gives) :calls 0)
         (mut k) (Compile :b (p/cast (ptr build/Builder) (mut builder)) :c c :f g :places (ArrayList::new [u32] heap)
                          :blocks (ArrayList::new [u32] heap) :level level :owner owner :words (: 0 u32)
-                         :live (ArrayList::new [u64] heap) :width (/ (+ (.places g) 63) 64))
+                         :live (ArrayList::new [u64] heap) :width (/ (+ (.places g) 63) 64) :until until
+                         :known (ArrayList::new [build/X] heap) :knows (ArrayList::new [bool] heap) :since (ArrayList::new [i64] heap) :preds (ArrayList::new [i64] heap))
         kp (p/cast (ptr Compile) (mut k))]
     (cir/reset! f (.name g))
     (build/at! (.b k) (build/block! (.b k)))
@@ -204,6 +239,9 @@
       (set! (.words k) words)
       (for [place (range 0 (.places g))]
         (push! (mut (.places k)) (cir/new-var! f cop/T-I64))
+        (push! (mut (.known k)) (build/x build/VALUE (: 0 u32)))
+        (push! (mut (.knows k)) false)
+        (push! (mut (.since k)) 0)
         (def! kp place (if (or (< place (.params g)) (!= entry 0)) (cir/load-mem! f cop/T-I64 words (* 8 place) 8 false) (cir/iconst! f heap/ABSENT)))))
     (when (or (< entry 0) (>= entry (ir/here g))) (panic "{} is entered at {}, and has {} instructions" (.name g) entry (ir/here g)))
     (when (and (>= until 0) (or (< until entry) (>= until (ir/here g)) (!= (.op (get (.code g) until)) ir/JUMP) (!= (.a (get (.code g) until)) entry)))
@@ -213,15 +251,20 @@
       ; Entered in the middle, it goes on for a function that was counted as it was entered.
       (when (= entry 0) (entered! kp))
       (cir/br! f (get (.blocks k) entry))
-      ; Where the code goes from the loop, it leaves.
-      (when (>= until 0) (liveness! kp))
+      ; Where the code goes from the loop, it leaves; and so may better code anywhere.
+      (when (or (>= until 0) (and (= level BETTER) (!= owner 0))) (liveness! kp))
+      (for [_ (range 0 (ir/here g))] (push! (mut (.preds k)) 0))
+      (set! (mut (.preds k)) entry 1)
       (for [pc (range first (+ last 1))]
         (let [i (get (.code g) pc)]
           (for [to (targets i pc)]
+            (when (< to (ir/here g)) (set! (mut (.preds k)) to (+ (get (.preds k) to) 1)))
             (when (= (get (.blocks k) to) none) (set! (mut (.blocks k)) to (left! kp to))))))
       (for [pc (range first (+ last 1))]
         (build/at! (.b k) (get (.blocks k) pc))
         (set! (.now (.b k)) pc)
+        ; What is known of the places goes on only from the instruction before, the one way here.
+        (when (not (and (> pc first) (= (get (.preds k) pc) 1) (follows? (get (.code g) (- pc 1))))) (forget! kp))
         (when (instruction! kp pc) (cir/br! f (get (.blocks k) (+ pc 1))))))
     (cir/finish! f)
     (cir-maps/params! maps)
@@ -231,6 +274,10 @@
       (free! (mut (.places k)))
       (free! (mut (.blocks k)))
       (free! (mut (.live k)))
+      (free! (mut (.known k)))
+      (free! (mut (.knows k)))
+      (free! (mut (.since k)))
+      (free! (mut (.preds k)))
       (Made :code made :sites sites))))
 
 ;;; What the code gives for these words.
