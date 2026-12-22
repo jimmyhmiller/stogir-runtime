@@ -5,17 +5,19 @@ space Space;
 word Word;
 comment Comment;
 
-File = Space @file((Through | Eval)*) !.;
+File = Space @file((Through | Once | Eval)*) !.;
 Eval "a meaning, eval node(…) = …" = @eval('eval' Node '=' Expr);
 # Nodes of these tags that have one part are, to a pattern of another tag, that part.
 Through = @through('through' Name (',' Name)*);
+# A refusal in a node of these tags is the one said of it: nothing more is, until it is done.
+Once    = @once('once' 'in' Name (',' Name)*);
 
 # ---- the shape of a node -------------------------------------------------------------
 Node = @node(Name '(' (Part (',' Part)*)? ')');
 Part = @all(Name '...') | @text(Quoted) | @any('_') | Node | @one(Name);
 
 # ---- what it does ----------------------------------------------------------------------
-Expr "what it means" = Block | If | Return | Loop | Break | Refuse | Declare | Let | Scope | Closure | Variable | Constant | Natives
+Expr "what it means" = @parameter('parameter') | Block | If | Return | Loop | Break | Refuse | Declare | Let | Scope | Closure | Variable | Constant | Natives
      | @truth('truth' '(' Expr ')') | @symbol('name' Name) | @symbol('name' String) | @global('global' Name)
      | @true('true') | @false('false') | @nil('nil')
      | @do(Name '(' (Argument (',' Argument)*)? ')') | @child(Name);
@@ -28,9 +30,13 @@ If       = @if('if' Test Block ('else' Block)?);
 Loop     = @loop('loop' Block);
 Break    = @break('break' Unless);
 Return   = @return('return' Expr);
-Refuse   = @refuse('refuse' String 'at' Name Unless?);
+# At one part, or at the one of many parts that is so many in (from 0), if there are that many.
+Refuse   = @refuse('refuse' String 'at' (@nth(Name '[' Number ']') | Name) Unless?);
 Unless   = @unless('unless' Test) | @when('if' Test);
-Test     = @within('within' Name) | @truth('truth' '(' Expr ')') | @same('same' Name Name);
+# Whether there is a variable of the name in the scope there is now (declared), or one that has
+# no value yet (unset): of this function.
+Test     = @within('within' Name) | @truth('truth' '(' Expr ')') | @same('same' Name Name)
+         | @declared('declared' Variable1) | @unset('unset' Variable1);
 # `declare n = e` can be named after `e`, and `declare n then e` in it too. `else` is for where
 # no scope is around it.
 Declare  = @declare('declare' Variable1 (@after('=') | @before('then')) Expr ('else' Expr)?);
@@ -42,9 +48,10 @@ Natives  = @natives('natives' Name Name Block);
 Constant = @constant('constant' (@number('number' '(' Name ')') | @object('new' Name '{' Name ':' Name '}')));
 
 String   = ["] @string(([^"\\\n] | "\\" .)*) ["] Space;
+Number   = @number([0-9]+) !Word Space;
 Quoted   = ['] @quoted([^'\n]*) ['] Space;
 Name     = !Reserved @name([a-zA-Z_] Word*) Space;
-Reserved = ("else" | "eval" | "through" | "at" | "unless" | "within" | "new" | "of" | "with" | "as" | "then") !Word;
+Reserved = ("else" | "eval" | "through" | "once" | "parameter" | "declared" | "unset" | "at" | "unless" | "within" | "new" | "of" | "with" | "as" | "then") !Word;
 Word    = [a-zA-Z0-9_];
 Space   = ([ \t\r\n] | Comment)*;
 Comment = "#" [^\n]*;

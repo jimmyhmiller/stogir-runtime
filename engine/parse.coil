@@ -1,0 +1,191 @@
+;;; A program's text as the tree its grammar makes of it (langkit's peg tables), with what is
+;;; wrong in it as the language says: a rule labelled with a sentence has to match where it is
+;;; come to, and if it does not, the sentence is the error there. The parse then goes on as if
+;;; the rule had matched nothing, and says nothing more until a node of the rule it recovers in
+;;; (`recover RULE after SKIP`) is done; then SKIP passes over what follows, from the last token.
+;;; An error is at the token there, by the rule that says what one is (`tokens`): where there is
+;;; none, that rule's own label is the error.
+;;;
+;;; The tree is what langkit's own parse would make of the same text, where there is no error.
+(module stogir-runtime.engine.parse)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.langkit.peg" :as peg :use [Op Node Tree])
+(import "coil.langkit.source" :use [Span])
+
+;;; An error at a place of the text. `token` is what is there, "" at its end; `bare` where no
+;;; token is there, and the message is the label of the rule that says what one is.
+(defstruct Error [(at i64) (message String) (token String) (end bool) (bare bool)])
+
+;;; What the parse is to do where the language says: the rule each recovery is in, the rule
+;;; that passes over what is wrong, and the rule that says what a token is.
+(defstruct Recovery [(within i64) (skip i64) (token i64)])
+
+(defstruct State
+  [(g peg/Grammar) (input String) (pos i64) (nodes (ArrayList Node))
+   (recovery Recovery)
+   (testing i64)        ; how deep in lookahead the parse is, where nothing is an error
+   (spacing i64)        ; how deep in the space rule, where nothing is a token
+   (last i64)           ; where the last token began
+   (quiet bool)         ; whether an error was said, and nothing more is until the recovery
+   (errors (ArrayList Error))
+   (quiet-at (ArrayList i64)) ; where an error is taken to be, that is said elsewhere
+   (depth i64)])
+(const DEPTH 20000)
+
+(defn rule-named [(g peg/Grammar) (name String)] (-> i64)
+  (let [(mut found) -1]
+    (for [i (range 0 (len (.rules g)))] (when (= (.name (get (.rules g) i)) name) (set! found i)))
+    (when (< found 0) (panic "the grammar has no rule {}" name))
+    found))
+(defn recovery [(g peg/Grammar) (within String) (skip String) (token String)] (-> Recovery)
+  (Recovery :within (rule-named g within) :skip (rule-named g skip) :token (rule-named g token)))
+
+;;; ---- running the tables ----------------------------------------------------------------------
+(defn token! [(s (mut State)) (start i64)] (-> void)
+  (when (and (= (.testing s) 0) (= (.spacing s) 0))
+    (set! (.last s) start)
+    (for [q (.quiet-at s)] (when (= q start) (set! (.quiet s) true)))))
+
+(defn literal! [(s (mut State)) (lit String)] (-> bool)
+  (let [start (.pos s) (mut i) 0]
+    (while (and (< i (len lit)) (< (.pos s) (len (.input s))) (= (get lit i) (get (.input s) (.pos s))))
+      (set! i (+ i 1))
+      (set! (.pos s) (+ (.pos s) 1)))
+    (if (= i (len lit)) (do (token! (mut s) start) true) (do (set! (.pos s) start) false))))
+
+(defn run-op! [(op Op) (s (mut State))] (-> bool)
+  (match op
+    (Literal [lit] (literal! (mut s) lit))
+    (ByteRange [lo hi]
+      (if (and (< (.pos s) (len (.input s))) (>= (get (.input s) (.pos s)) lo) (<= (get (.input s) (.pos s)) hi))
+          (do (set! (.pos s) (+ (.pos s) 1)) true)
+          false))
+    (AnyByte [] (if (< (.pos s) (len (.input s))) (do (set! (.pos s) (+ (.pos s) 1)) true) false))
+    (Sequence [a b] (and (run! a (mut s)) (run! b (mut s))))
+    (Choice [a b] (or (run! a (mut s)) (run! b (mut s))))
+    (SequenceOf [start count]
+      (let [(mut k) start (mut ok) true]
+        (while (and ok (< k (+ start count))) (set! ok (run! (get (.items (.g s)) k) (mut s))) (set! k (+ k 1)))
+        ok))
+    (ChoiceOf [start count]
+      (let [(mut k) start (mut ok) false]
+        (while (and (not ok) (< k (+ start count))) (set! ok (run! (get (.items (.g s)) k) (mut s))) (set! k (+ k 1)))
+        ok))
+    (Call [r] (call! r (mut s)))
+    (Token [lit word space]
+      (let [start (.pos s)]
+        (if (and (literal! (mut s) lit) (or (< word 0) (not (follows? word (mut s)))))
+            (if (< space 0) true (call! space (mut s)))
+            (do (set! (.pos s) start) false))))
+    (Many [a]
+      (let [(mut go) true]
+        (while go
+          (let [before (.pos s)]
+            (let [said (len (.errors s)) quiet (.quiet s) ok (run! a (mut s))]
+              (set! go ok)
+              (when (and ok (= before (.pos s)))
+                ; After an error, what repeats may match nothing, as it is taken to: then it is done.
+                (if (or (.quiet s) (> (len (.errors s)) said))
+                    (do (set! go false) (set! (.len (.errors s)) said) (set! (.quiet s) quiet))
+                    (panic "the grammar repeats what matches nothing, at {}" before))))))
+        true))
+    (Maybe [a] (run! a (mut s)) true)
+    (Ahead [a] (test! a (mut s)))
+    (Not [a] (not (test! a (mut s))))
+    (Capture [name a]
+      (let [id (len (.nodes s)) lo (.pos s)]
+        (push! (mut (.nodes s)) (Node :tag name :span (Span :lo lo :hi lo) :end 0 :kind peg/CAPTURE))
+        (if (run! a (mut s))
+            (do (set! (mut (.nodes s)) id (Node :tag name :span (Span :lo lo :hi (.pos s)) :end (len (.nodes s)) :kind peg/CAPTURE))
+                (when (= (.testing s) 0) (for [q (.quiet-at s)] (when (= q lo) (set! (.quiet s) true))))
+                true)
+            false)))))
+
+;;; Whether `id` matches here; it consumes and makes nothing, and nothing in it is an error.
+(defn test! [(id i64) (s (mut State))] (-> bool)
+  (let [pos (.pos s) size (len (.nodes s)) last (.last s) quiet (.quiet s)]
+    (set! (.testing s) (+ (.testing s) 1))
+    (let [matched (run! id (mut s))]
+      (set! (.testing s) (- (.testing s) 1))
+      (set! (.pos s) pos)
+      (set! (.len (.nodes s)) size)
+      (set! (.last s) last)
+      (set! (.quiet s) quiet)
+      matched)))
+(defn follows? [(word i64) (s (mut State))] (-> bool) (test! (.body (get (.rules (.g s)) word)) (mut s)))
+
+(defn call! [(r i64) (s (mut State))] (-> bool)
+  (let [rule (get (.rules (.g s)) r) start (.pos s)]
+    (when (= r (.space (.g s))) (set! (.spacing s) (+ (.spacing s) 1)))
+    (let [ok (run! (.body rule) (mut s))]
+      (when (= r (.space (.g s))) (set! (.spacing s) (- (.spacing s) 1)))
+      (when (and ok (= r (.token (.recovery s)))) (token! (mut s) start))
+      (cond
+        ; It has to match here: its sentence is the error, and it is taken to have matched nothing.
+        (and (not ok) (.labeled rule) (> (len (.label rule)) 0) (= (.testing s) 0))
+          (do (error! (mut s) start (.label rule)) true)
+        ; What follows an error is passed over once the rule it is in is done.
+        (and ok (= r (.within (.recovery s))) (.quiet s) (= (.testing s) 0))
+          (do (recover! (mut s)) true)
+        :else ok))))
+
+(defn error! [(s (mut State)) (at i64) (message String)] (-> void)
+  (when (not (.quiet s))
+    (push! (mut (.errors s)) (at-token (mut s) at message))
+    (set! (.quiet s) true)))
+;;; The error, said of the token at `at`.
+(defn at-token [(s (mut State)) (at i64) (message String)] (-> Error)
+  (if (>= at (len (.input s)))
+      (Error :at at :message message :token "" :end true :bare false)
+      (let [pos (.pos s) size (len (.nodes s)) last (.last s) r (.token (.recovery s))]
+        (set! (.pos s) at)
+        (set! (.testing s) (+ (.testing s) 1))
+        (let [matched (run! (.body (get (.rules (.g s)) r)) (mut s)) hi (.pos s)]
+          (set! (.testing s) (- (.testing s) 1))
+          (set! (.pos s) pos)
+          (set! (.len (.nodes s)) size)
+          (set! (.last s) last)
+          (if matched
+              (Error :at at :message message :token (sub (.input s) at hi) :end false :bare false)
+              (Error :at at :message (.label (get (.rules (.g s)) r)) :token "" :end false :bare true))))))
+
+;;; From the last token, or from here where that passes over no more than what is behind.
+(defn recover! [(s (mut State))] (-> void)
+  (let [here (.pos s) skip (.body (get (.rules (.g s)) (.skip (.recovery s)))) size (len (.nodes s))]
+    (set! (.testing s) (+ (.testing s) 1))
+    (set! (.pos s) (.last s))
+    (run! skip (mut s))
+    (when (< (.pos s) here) (set! (.pos s) here) (run! skip (mut s)))
+    (set! (.testing s) (- (.testing s) 1))
+    (set! (.len (.nodes s)) size)
+    (set! (.quiet s) false)))
+
+;;; A failed expression is undone: where the parse is, what it made, and what it found wrong.
+(defn run! [(id i64) (s (mut State))] (-> bool)
+  (let [pos (.pos s) size (len (.nodes s)) last (.last s) said (len (.errors s)) quiet (.quiet s)]
+    (when (>= (.depth s) DEPTH) (panic "the program nests deeper than the parser goes ({})" DEPTH))
+    (set! (.depth s) (+ (.depth s) 1))
+    (let [ok (run-op! (.op (get (.exprs (.g s)) id)) (mut s))]
+      (set! (.depth s) (- (.depth s) 1))
+      (when (not ok)
+        (set! (.pos s) pos) (set! (.len (.nodes s)) size) (set! (.last s) last)
+        ; An error in what is undone is undone with it.
+        (set! (.len (.errors s)) said) (set! (.quiet s) quiet))
+      ok)))
+
+;;; ---- the whole --------------------------------------------------------------------------------
+(defstruct Parsed [(tree Tree) (errors (ArrayList Error))])
+
+;;; The tree of `input`, and what is wrong in it; at `quiet-at`, errors are taken to be that are
+;;; said otherwise (of what the tree means), so that what follows is passed over as after any.
+(defn parse [(g peg/Grammar) (r Recovery) (input String) (quiet-at (ArrayList i64))] (-> Parsed)
+  (let [a (malloc-allocator)
+        (mut s) (State :g g :input input :pos 0 :nodes (ArrayList::new [Node] a) :recovery r :testing 0 :spacing 0 :last 0
+                       :quiet false :errors (ArrayList::new [Error] a) :quiet-at quiet-at :depth 0)]
+    (push! (mut (.nodes s)) (Node :tag "" :span (Span :lo 0 :hi (len input)) :end 0 :kind peg/CAPTURE))
+    (let [ok (run! (.body (get (.rules g) (.start g))) (mut s))]
+      (when (or (not ok) (< (.pos s) (len input)))
+        (when (= (len (.errors s)) 0) (panic "the grammar refuses the program at {} without an error that it says" (.pos s))))
+      (set! (mut (.nodes s)) 0 (Node :tag "" :span (Span :lo 0 :hi (len input)) :end (len (.nodes s)) :kind peg/CAPTURE))
+      (Parsed :tree (Tree :nodes (.nodes s)) :errors (.errors s)))))

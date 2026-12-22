@@ -3,18 +3,26 @@
 
 # An operand with no operator is what the grammar's levels of operators make of it.
 through or, and, binary
+# As clox has it: after one refusal, nothing more is said of the declaration it is in.
+once in var, fun, class, print, return, while, for, if, expression
 
 eval program(all...) = { natives n v { DefineGlobal(global n, v) }; all...; return nil }
 # A function's body; what it gives if it does not return.
-eval function(_, body) = { body; if within initializer { return variable "this" } else { return nil } }
+# Its parameters and its body are in one scope.
+eval function(ps, block(all...)) = { ps; all...; if within initializer { return variable "this" } else { return nil } }
+eval params(all...) = { refuse "Can't have more than 255 parameters." at all[255]; all... }
+eval param(n) = { refuse "Already a variable with this name in this scope." at n if declared n; declare n = parameter }
 eval block(all...)   = scope { all... }
 eval nothing()       = nil
 eval expression(e)   = e
 
 # ---- variables ----------------------------------------------------------------------------------
-eval var(n)          = declare n = nil else DefineGlobal(global n, nil)
-eval var(n, start)   = declare n = start else DefineGlobal(global n, start)
-eval name(n)         = variable n else GetGlobal(global n)
+eval var(n)          = { refuse "Already a variable with this name in this scope." at n if declared n
+                         declare n = nil else DefineGlobal(global n, nil) }
+eval var(n, start)   = { refuse "Already a variable with this name in this scope." at n if declared n
+                         declare n = start else DefineGlobal(global n, start) }
+eval name(n)         = { refuse "Can't read local variable in its own initializer." at n if unset n
+                         variable n else GetGlobal(global n) }
 eval this(k)         = { refuse "Can't use 'this' outside of a class." at k unless within class; variable "this" }
 eval assign(e)       = e
 eval assign(chain(name(n)), equals(_), v)            = variable n = v else SetGlobal(global n, v)
@@ -60,10 +68,17 @@ eval chain(e)                                  = e
 eval chain(superget(k, n), args(all...))       = {
   refuse "Can't use 'super' outside of a class." at k unless within class
   refuse "Can't use 'super' in a class with no superclass." at k unless within subclass
+  refuse "Can't have more than 255 arguments." at all[255]
   InvokeSuper(variable "super", name n, variable "this", all...)
 }
-eval chain(first, most..., get(n), args(all...)) = Invoke(chain(first, most...), name n, all...)
-eval chain(first, most..., args(all...))       = Call(chain(first, most...), all...)
+eval chain(first, most..., get(n), args(all...)) = {
+  refuse "Can't have more than 255 arguments." at all[255]
+  Invoke(chain(first, most...), name n, all...)
+}
+eval chain(first, most..., args(all...))       = {
+  refuse "Can't have more than 255 arguments." at all[255]
+  Call(chain(first, most...), all...)
+}
 eval chain(first, most..., get(n))             = GetField(chain(first, most...), name n)
 eval superget(k, n) = {
   refuse "Can't use 'super' outside of a class." at k unless within class

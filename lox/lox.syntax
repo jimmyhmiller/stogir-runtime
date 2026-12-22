@@ -5,12 +5,12 @@ space Space;
 word Word;
 comment Comment;
 
-Program     = Space @program(Declaration*) !.;
+Program     = Space @program((!End Declaration)*) End;
 Declaration = Class | Fun | Var | Statement;
-Class = @class('class' ClassName @super(('<' SuperName)?) ClassOpens @methods((!'}' Method)*) ClassCloses);
+Class = @class('class' ClassName @super(('<' SuperName)?) ClassOpens @methods((!'}' !End Method)*) ClassCloses);
 Fun   = @fun('fun' FunName Function);
 Method   = @method(MethodName Function);
-Function = @function(ParamsOpen @params((!')' ParamName (',' ParamName)*)?) ParamsClose BodyOpens Rest);
+Function = @function(ParamsOpen @params((!')' @param(ParamName) (',' @param(ParamName))*)?) ParamsClose BodyOpens Rest);
 Var   = @var('var' VarName ('=' Expression)? VarEnds);
 
 Statement = Print | Return | While | For | If | Block | @expression(Expression ExpressionEnds);
@@ -32,11 +32,14 @@ Term       = @binary(Factor (@op('+' | '-') Factor)*);
 Factor     = @binary(Unary (@op('*' | '/') Unary)*);
 Unary      = @not('!' Unary) | @negate('-' Unary) | Call;
 Call       = @chain(Primary (@args('(' (!')' Expression (',' Expression)*)? ArgsClose) | @get('.' PropertyName))*);
-Primary "Expect expression." = @number([0-9]+ ("." [0-9]+)?) Space
+Primary = @number([0-9]+ ("." [0-9]+)?) Space
            | ["] @string([^"]*) StringCloses Space
            | @true('true') | @false('false') | @nil('nil') | @this('this')
            | @superget(@keyword('super') SuperDot SuperName2)
-           | '(' Expression GroupCloses | Name;
+           | '(' Expression GroupCloses | Name
+           | NoExpression Token?;
+# Where there is no expression, that is the error, and the token there is passed over.
+NoExpression "Expect expression." = !"" "";
 
 ClassName     "Expect class name."               = Name;
 SuperName     "Expect superclass name."          = Name;
@@ -68,7 +71,7 @@ ExpressionEnds "Expect ';' after expression."    = ';';
 StringCloses  "Unterminated string."             = ["];
 
 Name  = !Keyword @name([a-zA-Z_] Word*) Space;
-Token = [a-zA-Z_] Word* | [0-9]+ ("." [0-9]+)? | ["] [^"]* ["] | [=!<>] "="? | [-+*/(){},.;];
+Token "Unexpected character." = [a-zA-Z_] Word* | [0-9]+ ("." [0-9]+)? | ["] [^"]* ["] | [=!<>] "="? | [-+*/(){},.;];
 End   = !.;
 # What is passed over after an error, up to where a statement may begin.
 Skip  = (!(";" | Starts) .)* (";" Space)?;

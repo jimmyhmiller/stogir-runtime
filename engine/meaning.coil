@@ -17,7 +17,8 @@
 (import "coil.arraylist" :use [ArrayList])
 (import "coil.primitive" :as p)
 (import "coil.cc" :as cc)
-(import "coil.math" :use [max])
+(import "coil.math" :use [max min])
+(import "stogir-runtime.engine.parse" :as parse)
 (import "coil.string" :use [format])
 (import "coil.langkit.peg" :as peg)
 (import "stogir-runtime.engine.heap" :as heap)
@@ -26,7 +27,9 @@
 
 ;;; ---- nodes ------------------------------------------------------------------------------------------
 ;;; `lines`: where each line of the text begins.
-(defstruct Source [(path String) (text String) (tree peg/Tree) (through (ArrayList String)) (lines (ArrayList i64))])
+;;; `errors`: what the grammar finds wrong in it (engine/parse.coil).
+(defstruct Source [(path String) (text String) (tree peg/Tree) (through (ArrayList String)) (once (ArrayList String)) (lines (ArrayList i64))
+                   (grammar peg/Grammar) (recovery parse/Recovery) (errors (ArrayList parse/Error))])
 (defstruct Node [(source (ptr Source)) (id i64)])
 (defn tag [(n Node)] (-> String) (.tag (get (.nodes (.tree (.source n))) (.id n))))
 (defn children [(n Node)] (-> (ArrayList Node))
@@ -71,12 +74,13 @@
 ;;; ---- compiling --------------------------------------------------------------------------------------------
 ;;; A variable: its place, which holds a cell where `cell`; and the number of its declaration, the
 ;;; same in both goings-through.
-(defstruct Var [(name String) (place i64) (depth i64) (cell bool) (declared i64)])
+;;; Until it is `set`, it has no value yet: it is declared, and its value is being made.
+(defstruct Var [(name String) (place i64) (depth i64) (cell bool) (declared i64) (set bool)])
 ;;; A variable of a function around this one: from one of its variables (`local`) or its own captures.
 (defstruct Capture [(name String) (local bool) (index i64)])
 (defstruct Context
   [(f ir/Function) (kind String) (outer i64) (vars (ArrayList Var)) (depth i64) (captures (ArrayList Capture))
-   (within (ArrayList Within)) (loops (ArrayList Loop))])
+   (within (ArrayList Within)) (loops (ArrayList Loop)) (given i64)])
 (defstruct Within [(name String) (depth i64)])
 (defstruct Loop [(top i64) (breaks (ArrayList i64))])
 ;;; Whether a node is, to a pattern of another tag, its one part.
@@ -86,16 +90,16 @@
     (and is (= (peg/child-count (.tree (.source n)) (.id n)) 1))))
 ;;; What a meaning said `let` of: a place, as long as the block it is in.
 (defstruct Let [(name String) (place i64) (context i64)])
-(defstruct Refusal [(line i64) (at String) (message String)])
+(defstruct Refusal [(line i64) (at String) (message String) (position i64)])
 
 (defstruct Compiling
   [(operations Operations) (contexts (ArrayList Context)) (current i64) (first bool)
-   (captured (ArrayList bool)) (declared i64) (lets (ArrayList Let)) (refusals (ArrayList Refusal))])
+   (captured (ArrayList bool)) (declared i64) (lets (ArrayList Let)) (refusals (ArrayList Refusal)) (quiet bool)])
 
 (defn compiling [(o Operations) (captured (ArrayList bool)) (first bool)] (-> (ptr Compiling))
   (let [a (malloc-allocator)]
     (box! a Compiling (Compiling :operations o :contexts (ArrayList::new [Context] a) :current -1 :first first :captured captured :declared 0
-               :lets (ArrayList::new [Let] a) :refusals (ArrayList::new [Refusal] a)))))
+               :lets (ArrayList::new [Let] a) :refusals (ArrayList::new [Refusal] a) :quiet false))))
 (defn no-captured [] (-> (ArrayList bool)) (ArrayList::new [bool] (malloc-allocator)))
 (defn captured-of [(c (ptr Compiling))] (-> (ArrayList bool)) (.captured c))
 (defn context [(c (ptr Compiling))] (-> (ptr Context)) (elem (field c contexts) (.current c)))
@@ -119,16 +123,34 @@
   (let [k (.declared c) x (context c) cell (and (not (.first c)) (< k (len (.captured c))) (get (.captured c) k))]
     (set! (.declared c) (+ k 1))
     (when (.first c) (push! (field c captured) false))
-    (push! (field x vars) (Var :name name :place (place! c) :depth (.depth x) :cell cell :declared k))
+    (push! (field x vars) (Var :name name :place (place! c) :depth (.depth x) :cell cell :declared k :set false))
     ; Its cell is there from the start, so that a closure made before the value can capture it.
     (when cell (let [v (get (.vars x) (- (len (.vars x)) 1))] (ir/operate! (function c) (.place v) (.cell (.operations c)) (args [(nil! c)]))))
     (- (len (.vars x)) 1)))
+(defn ready! [(c (ptr Compiling)) (var i64)] (-> void) (set! (.set (elem (field (context c) vars) var)) true))
 (defn define! [(c (ptr Compiling)) (var i64) (value i64)] (-> void)
+  (ready! c var)
   (let [v (get (.vars (context c)) var)]
     (if (.cell v)
         (do (operate! c (.set-cell (.operations c)) (args [(.place v) value])) (do))
         (ir/move! (function c) (.place v) value))))
 (defn scoped? [(c (ptr Compiling))] (-> bool) (> (.depth (context c)) 0))
+;;; Whether there is a variable of this name in the scope there is now, of this function.
+(defn declared? [(c (ptr Compiling)) (name String)] (-> bool)
+  (let [x (context c) (mut is) false]
+    (for [v (.vars x)] (when (and (= (.name v) name) (= (.depth v) (.depth x))) (set! is true)))
+    is))
+;;; Whether the variable of this name, of this function, has no value yet.
+(defn unset? [(c (ptr Compiling)) (name String)] (-> bool)
+  (let [x (context c) (mut found) -1]
+    (for [i (range 0 (len (.vars x)))] (when (= (.name (get (.vars x) i)) name) (set! found i)))
+    (and (>= found 0) (not (.set (get (.vars x) found))))))
+;;; What the function is given next, of what it is given: its parameters, in order.
+(defn parameter! [(c (ptr Compiling))] (-> i64)
+  (let [x (context c) at (.given x)]
+    (when (>= at (.params (.f x))) (panic "a function's meaning takes more parameters than it has"))
+    (set! (.given (context c)) (+ at 1))
+    at))
 
 ;;; Where a name is: a variable of this function (0, and which), one it captures (1), or none (2).
 (defstruct Found [(how i64) (index i64)])
@@ -225,13 +247,13 @@
   (let [a (malloc-allocator) outer (.current c)]
     (push! (field c contexts) (Context :f (ir/function name (+ 2 (len params))) :kind kind :outer outer :vars (ArrayList::new [Var] a)
                                        :depth (if (= kind "script") 0 1) :captures (ArrayList::new [Capture] a)
-                                       :within (ArrayList::new [Within] a) :loops (ArrayList::new [Loop] a)))
+                                       :within (ArrayList::new [Within] a) :loops (ArrayList::new [Loop] a) :given 2))
     (set! (.current c) (- (len (.contexts c)) 1))
     (set! (.named (function c)) named)
     (let [x (context c)]
       ; What it is given is where it is given, unless a closure captures it.
-      (when (!= slot "") (given! c slot 1))
-      (for [i (range 0 (len params))] (given! c (get params i) (+ 2 i))))))
+      ; Its parameters are declared as its meaning says (`parameter`).
+      (when (!= slot "") (given! c slot 1)))))
 (defn given! [(c (ptr Compiling)) (name String) (at i64)] (-> void)
   (let [var (declare! c name)] (define! c var at)))
 
@@ -259,7 +281,14 @@
 
 ;;; ---- refusals -----------------------------------------------------------------------------------------------------
 (defn refuse! [(c (ptr Compiling)) (at Node) (message String)] (-> void)
-  (when (not (.first c)) (push! (field c refusals) (Refusal :line (line at) :at (text at) :message message))))
+  (when (and (not (.first c)) (not (.quiet c)))
+    (push! (field c refusals) (Refusal :line (line at) :at (text at) :message message :position (.lo (.span (get (.nodes (.tree (.source at))) (.id at))))))
+    ; Nothing else is said until what the language says it is said once in is done (`once in`).
+    (set! (.quiet c) true)))
+(defn said! [(c (ptr Compiling)) (n Node)] (-> void)
+  (let [(mut is) false]
+    (for [t (.once (load (.source n)))] (when (= t (tag n)) (set! is true)))
+    (when is (set! (.quiet c) false))))
 
 ;;; ---- patterns ----------------------------------------------------------------------------------------------------
 ;;; What the parts of a node are to be for a meaning to fit: any (ONE, naming it, or ANY), written so
@@ -357,14 +386,42 @@
 ;;; ---- a program --------------------------------------------------------------------------------------------
 (extern exit :cc (cc/NativeCc::C) [i32] (-> void))
 ;;; The tree the grammar makes of a program's text, or the program ends with what is wrong there.
-(defn parse [(notation String) (through (ArrayList String)) (path String) (program String)] (-> (ptr Source))
+(defn parse [(notation String) (through (ArrayList String)) (once (ArrayList String)) (within String) (skip String) (token String)
+             (path String) (program String)] (-> (ptr Source))
   (let [a (malloc-allocator)]
     (match (grammar/read notation a)
       (Err [d] (panic "the grammar of the language: {}" (.message d)))
       (Ok [g]
-        (match (peg/parse g program a)
-          (Ok [tree] (box! a Source (Source :path path :text program :tree tree :through through :lines (line-starts program))))
-          (Err [d] (do (text/print-to! (: 2 i32) (text/of (source/render a path program d))) (text/print-to! (: 2 i32) (text/of "\n")) (exit (: 65 i32)) (unreachable))))))))
+        (let [r (parse/recovery g within skip token) parsed (parse/parse g r program (ArrayList::new [i64] a))]
+          (box! a Source (Source :path path :text program :tree (.tree parsed) :through through :once once :lines (line-starts program)
+                                 :grammar g :recovery r :errors (.errors parsed))))))))
+(defn broken? [(s (ptr Source))] (-> bool) (> (len (.errors s)) 0))
+
+;;; What a program that is refused says, in the order of where it is: errors of the grammar, or
+;;; refusals of the meanings.
+(defstruct Said [(at i64) (line i64) (token String) (message String) (end bool) (bare bool)])
+(defn said-of [(s (ptr Source)) (errors (ArrayList parse/Error))] (-> (ArrayList Said))
+  (let [(mut out) (ArrayList::new [Said] (malloc-allocator))]
+    (for [e errors]
+      (push! (mut out) (Said :at (.at e) :line (line-at s (.at e))
+                             :token (.token e) :message (.message e) :end (.end e) :bare (.bare e))))
+    out))
+(defn syntax-said [(s (ptr Source))] (-> (ArrayList Said)) (said-of s (.errors s)))
+;;; The refusals, and the errors of the grammar there are once the text after each is passed over as
+;;; it is after any error.
+(defn refused-said [(s (ptr Source)) (c (ptr Compiling))] (-> (ArrayList Said))
+  (let [a (malloc-allocator) (mut at) (ArrayList::new [i64] a)]
+    (for [r (.refusals c)] (push! (mut at) (.position r)))
+    (let [again (parse/parse (.grammar s) (.recovery s) (.text s) at) (mut out) (said-of s (.errors again))]
+      (for [r (.refusals c)]
+        (push! (mut out) (Said :at (.position r) :line (.line r) :token (.at r) :message (.message r) :end false :bare false)))
+      ; In order, by where each is.
+      (for [i (range 1 (len out))]
+        (let [(mut j) i]
+          (while (and (> j 0) (< (.at (get out j)) (.at (get out (- j 1)))))
+            (let [x (get out j)] (set! (mut out) j (get out (- j 1))) (set! (mut out) (- j 1) x))
+            (set! j (- j 1)))))
+      out)))
 (defn root [(s (ptr Source))] (-> Node) (Node :source s :id 1))
 ;;; Whether the second going-through refused anything, and what.
 (defn refused? [(c (ptr Compiling))] (-> bool) (> (len (.refusals c)) 0))

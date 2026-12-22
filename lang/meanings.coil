@@ -101,6 +101,7 @@
   (let [a (expansion-allocator)]
     (cond
       (tree/tag? n "block") (block! (mut g) n)
+      (tree/tag? n "parameter") "(meaning/parameter! c)"
       (tree/tag? n "if") (if! (mut g) n)
       (tree/tag? n "loop") (format a "(do (meaning/loop! c) {} (meaning/loop-end! c) -1)" (expr! (mut g) (tree/child n 0)))
       (tree/tag? n "break")
@@ -161,6 +162,8 @@
   (let [a (expansion-allocator)]
     (cond (tree/tag? t "within") (format a "(meaning/within? c {})" (quoted (tree/text (tree/child t 0))))
           (tree/tag? t "same") (format a "(= {} {})" (text-of! (mut g) (tree/child t 0)) (text-of! (mut g) (tree/child t 1)))
+          (tree/tag? t "declared") (format a "(meaning/declared? c {})" (name-text! (mut g) (tree/child t 0)))
+          (tree/tag? t "unset") (format a "(meaning/unset? c {})" (name-text! (mut g) (tree/child t 0)))
           :else (tree/fail t "this is known only as the program runs: here it is to be known as it is compiled (within, same)"))))
 
 (defn if! [(g (mut Gen)) (n Node)] (-> String)
@@ -178,21 +181,27 @@
 
 (defn refuse! [(g (mut Gen)) (n Node)] (-> String)
   (let [a (expansion-allocator) message (quoted (tree/raw (tree/child n 0))) at (tree/child n 1)
-        node (match (part-named g (tree/text at))
-               (Some [p] (if (or (.all p) (!= (.code p) "")) (tree/fail at "a refusal is at one part") (format a "(meaning/one-of b {})" (.index p))))
-               (None [] (tree/fail at "no part of the node is called this")))
         when (if (= (tree/count-of n) 2)
                  "true"
                  (let [u (tree/child n 2) test (known-test! (mut g) (tree/child u 0))]
                    (if (tree/tag? u "unless") (format a "(not {})" test) test)))]
-    (format a "(do (when {} (meaning/refuse! c {} {})) -1)" when node message)))
+    (if (tree/tag? at "nth")
+        (let [xs (fresh! (mut g) "parts") k (tree/text (tree/child at 1))]
+          (format a "(do (let [{} {}] (when (and (> (len {}) {}) {}) (meaning/refuse! c (get {} {}) {}))) -1)"
+                  xs (all-of g (tree/child at 0)) xs k when xs k message))
+        (let [node (match (part-named g (tree/text at))
+                     (Some [p] (if (or (.all p) (!= (.code p) "")) (tree/fail at "a refusal is at one part") (format a "(meaning/one-of b {})" (.index p))))
+                     (None [] (tree/fail at "no part of the node is called this")))]
+          (format a "(do (when {} (meaning/refuse! c {} {})) -1)" when node message)))))
 
 (defn declare! [(g (mut Gen)) (n Node)] (-> String)
   (let [a (expansion-allocator) name (name-text! (mut g) (tree/child n 0)) var (fresh! (mut g) "var") v (fresh! (mut g) "v")
         value (expr! (mut g) (tree/child n 2))
+        ; Declared before its value is made: with `=` it has none until then (unset), with `then` it is
+        ; taken to have it, so that what is made can name it.
         scoped (if (tree/tag? (tree/child n 1) "after")
-                   (format a "(let [{} (meaning/given {}) {} (meaning/declare! c {})] (meaning/define! c {} {}) -1)" v value var name var v)
-                   (format a "(let [{} (meaning/declare! c {}) {} (meaning/given {})] (meaning/define! c {} {}) -1)" var name v value var v))
+                   (format a "(let [{} (meaning/declare! c {}) {} (meaning/given {})] (meaning/define! c {} {}) -1)" var name v value var v)
+                   (format a "(let [{} (meaning/declare! c {}) {} (do (meaning/ready! c {}) (meaning/given {}))] (meaning/define! c {} {}) -1)" var name v var value var v))
         otherwise (if (= (tree/count-of n) 4)
                       (format a "(do {} -1)" (expr! (mut g) (tree/child n 3)))
                       (format a "(meaning/unscoped c {})" name))]
@@ -296,9 +305,13 @@
   (let [a (expansion-allocator) root (tree/parse path (tree/load-text path from) (notation))
         (mut evals) (list [Node]) (mut through) (StringBuilder::new a) (mut tags) (list [String]) (mut out) (StringBuilder::new a)]
     (for [item (tree/children root)]
-      (if (tree/tag? item "through")
-          (for [t (tree/children item)] (format! (mut through) " {}" (quoted (tree/text t))))
-          (push! (mut evals) item)))
+      (cond (tree/tag? item "through") (for [t (tree/children item)] (format! (mut through) " {}" (quoted (tree/text t))))
+            (tree/tag? item "once") (do)
+            :else (push! (mut evals) item)))
+    (let [(mut once) (StringBuilder::new a)]
+      (for [item (tree/children root)] (when (tree/tag? item "once") (for [t (tree/children item)] (format! (mut once) " {}" (quoted (tree/text t))))))
+      (let [names (finish! (mut once))]
+        (format! (mut out) "(defn meaning-once [] (-> (ArrayList String)) (meaning/listed {}))\n" (if (= (len names) 0) "(meaning/no-names)" (format a "[{}]" names)))))
     (let [names (finish! (mut through))]
       (format! (mut out) "(defn meaning-through [] (-> (ArrayList String)) (meaning/listed {}))\n" (if (= (len names) 0) "(meaning/no-names)" (format a "[{}]" names))))
     (for [e evals] (let [t (tree/name-of (tree/child e 0)) (mut known) false]
@@ -314,5 +327,5 @@
       (format! (mut out) "\n    (meaning/no-meaning at {})))\n" (quoted t)))
     (push-str! (mut out) "(defn mean [(c (ptr meaning/Compiling)) (n meaning/Node)] (-> i64)\n  (let [t (meaning/tag n) was (meaning/at! c n) r\n    (cond")
     (for [t tags] (format! (mut out) "\n      (= t {}) (mean-{} c n (slice (meaning/children n)))" (quoted t) t))
-    (push-str! (mut out) "\n      :else (meaning/no-meaning n t))]\n    (meaning/at-back! c was)\n    r))\n")
+    (push-str! (mut out) "\n      :else (meaning/no-meaning n t))]\n    (meaning/at-back! c was)\n    (meaning/said! c n)\n    r))\n")
     (finish! (mut out))))

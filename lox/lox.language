@@ -9,3 +9,7 @@ use "../std/table.rt"
 use "../std/shapes.rt"
 grammar "lox.syntax"
 meaning "meaning.rt"
+# After an error, what follows is passed over once the declaration it is in is done; an error is
+# at the token there.
+recover Declaration after Skip
+tokens Token

@@ -71,3 +71,5 @@ errors {
   script "[line {line}] in script"
   status 65 70
 }
+# As many calls as clox has frames.
+limit calls 64 error "Stack overflow."

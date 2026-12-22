@@ -16,11 +16,13 @@
 (import "stogir-runtime.engine.language" :as language :use [Language])
 (import "coil.arraylist" :use [ArrayList])
 (import "stogir-runtime.engine.frames" :as frames)
+(import "stogir-runtime.engine.fail" :as fail)
 
 ;;; A function of the program, and its code once it has been entered.
 (defstruct Compiled [(function ir/Function) (made bool) (first compile/Made)])
 
-(defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64))])
+;;; `depth`: how many functions are entered and not returned from; at most `limit`, unless that is 0.
+(defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64)) (depth i64) (limit i64) (beyond heap/Bytes)])
 (def the-program (var-static Program (zeroed Program)))
 (defn program [] (-> (ptr Program)) (field the-program cell))
 (const WORDS 512)
@@ -30,6 +32,9 @@
     (set! (.compiler p) (compile/compiler l))
     (set! (.words p) (p/cast (ptr i64) (heap/memory! (* 8 WORDS))))
     (set! (.started p) true)))
+;;; At most `calls` functions are entered at once; one more fails with `message`.
+(defn limit! [(calls i64) (message heap/Bytes)] (-> void)
+  (let [p (program)] (set! (.limit p) calls) (set! (.beyond p) message)))
 
 ;;; The word that is `f` to a language.
 (defn code! [(f ir/Function)] (-> i64)
@@ -45,14 +50,17 @@
     (when (not (.started p)) (panic "a function is entered before the program has begun"))
     (when (!= n (.params (.function c))) (panic "{} is entered with {} words, and takes {}" (.name (.function c)) n (.params (.function c))))
     (when (> n WORDS) (panic "a function is entered with {} words, and at most {} can be given" n WORDS))
+    (when (and (> (.limit p) 0) (>= (.depth p) (.limit p))) (fail/stop! (.beyond p)))
     (for [i (range 0 (len first))] (store! (p/index (.words p) i) (get first i)))
     (for [i (range 0 (.count rest))] (store! (p/index (.words p) (+ (len first) i)) (heap/word-at rest i)))
     (when (not (.made c))
       (set! (.first c) (compile/compile! (field p compiler) (.function c) compile/FIRST))
       (frames/made! (field (field c first) code) word (.sites (.first c)))
       (set! (.made c) true))
+    (set! (.depth p) (+ (.depth p) 1))
     (let [was (frames/entering!) r (compile/run (.first c) (.words p))]
       (frames/entered! was)
+      (set! (.depth p) (- (.depth p) 1))
       r)))
 
 ;;; Where the program is, from the innermost function out: each function's word, and the line of

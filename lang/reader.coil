@@ -63,6 +63,27 @@
             (push-str! (mut out) (program-text (mut m) files item (tree/beside (.path (.file f)) (tree/text (tree/child item 0))) (.path (.file f)))))))
       (finish! (mut out)))))
 
+;;; Where the grammar recovers from an error, and what an error is at (`recover`, `tokens`).
+(defn recovery-text [(files (ArrayList Node)) (item Node)] (-> String)
+  (let [a (expansion-allocator) (mut within) "" (mut skip) "" (mut token) ""]
+    (for [f files]
+      (for [r (tree/children f)]
+        (when (tree/tag? r "recover") (set! within (tree/text (tree/child r 0))) (set! skip (tree/text (tree/child r 1))))
+        (when (tree/tag? r "tokens") (set! token (tree/text (tree/child r 0))))))
+    (when (= within "") (tree/fail item "nothing says how the grammar recovers from an error (recover RULE after RULE)"))
+    (when (= token "") (tree/fail item "nothing says what an error is at (tokens RULE)"))
+    (format a "\"{}\" \"{}\" \"{}\"" within skip token)))
+;;; How many functions a program may be in at once (`limit`), if the language says.
+(defn limit-text [(files (ArrayList Node))] (-> String)
+  (let [a (expansion-allocator) (mut out) ""]
+    (for [f files]
+      (for [l (tree/children f)]
+        (when (tree/tag? l "limit")
+          (let [t (tree/child l 1) (mut text) (StringBuilder::new a)]
+            (for [part (tree/children t)]
+              (if (tree/tag? part "chars") (push-str! (mut text) (tree/raw part)) (tree/fail part "what a program says beyond its limit is a text alone")))
+            (set! out (format a "  (program/limit! {} (text/of \"{}\"))\n" (tree/text (tree/child l 0)) (finish! (mut text))))))))
+    out))
 ;;; What a program says that is refused, or fails (`errors`), as functions of the parts each is made of.
 (defn errors-text [(files (ArrayList Node)) (item Node)] (-> String)
   (let [a (expansion-allocator) (mut out) (StringBuilder::new a) (mut found) (None [Node])]
@@ -79,6 +100,7 @@
             (format! (mut out) "(defn error-frame [(line i64) (name String)] (-> String) {})\n" (template-text (tree/child (tree/child e 3) 0) ["line" "name"]))
             (format! (mut out) "(defn error-script [(line i64)] (-> String) {})\n" (template-text (tree/child (tree/child e 4) 0) ["line"]))
             (format! (mut out) "(const REFUSED-STATUS {})\n(const RUNTIME-STATUS {})\n" (tree/text (tree/child (tree/child e 5) 0)) (tree/text (tree/child (tree/child e 5) 1)))
+            (push-str! (mut out) "(defn say! [(all (ArrayList meaning/Said))] (-> void)\n  (for [e all]\n    (text/print-to! (: 2 i32) (text/of (cond (or (.bare e) (bare? (.message e))) (error-bare (.line e) (.message e)) (.end e) (error-end (.line e) (.message e)) :else (error-at (.line e) (.token e) (.message e))))))\n  (meaning/exit (: REFUSED-STATUS i32)))\n")
             (push-str! (mut out) "(defn trace :cc (cc/NativeCc::C) [] (-> void)\n  (for [w (program/where)]\n    (text/print-to! (: 2 i32) (text/of (if (= (program/named (.function w)) 0) (error-script (.line w)) (error-frame (.line w) (program/name-of (.function w))))))))\n")
             (finish! (mut out)))))))
 ;;; A template whose holes are names of these, as Coil that makes its text.
@@ -137,7 +159,7 @@
     (push-str! (mut out) (meanings/meanings-text m path from))
     (push-str! (mut out) (errors-text files item))
     (push-str! (mut out) "(defn meaning-pass [(source (ptr meaning/Source)) (captured (ArrayList bool)) (first bool)] (-> (ptr meaning/Compiling))\n  (let [c (meaning/compiling (meaning-operations) captured first)]\n    (meaning/begin! c \"script\" 0 \"script\" \"\" (meaning/no-names))\n    (mean c (meaning/root source))\n    c))\n")
-    (push-str! (mut out) "(defn run-program [(path String) (text String)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds))\n  (program/start! (language))\n  (fail/failing! (fnptr-of trace) RUNTIME-STATUS)\n  (let [source (meaning/parse GRAMMAR (meaning-through) path text) one (meaning-pass source (meaning/no-captured) true) two (meaning-pass source (meaning/captured-of one) false)]\n    (when (meaning/refused? two)\n      (for [r (meaning/refusals two)] (text/print-to! (: 2 i32) (text/of (error-at (.line r) (.at r) (.message r)))))\n      (meaning/exit (: REFUSED-STATUS i32)))\n    (meaning/run! two)))\n")
+    (format! (mut out) "(defn run-program [(path String) (text String)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds))\n  (program/start! (language))\n{}  (fail/failing! (fnptr-of trace) RUNTIME-STATUS)\n  (let [source (meaning/parse GRAMMAR (meaning-through) (meaning-once) {} path text)]\n    (when (meaning/broken? source) (say! (meaning/syntax-said source)))\n    (let [one (meaning-pass source (meaning/no-captured) true) two (meaning-pass source (meaning/captured-of one) false)]\n      (when (meaning/refused? two) (say! (meaning/refused-said source two)))\n      (meaning/run! two))))\n" (limit-text files) (recovery-text files item))
     (finish! (mut out))))
 (defn escaped [(text String)] (-> String)
   (let [(mut out) (StringBuilder::new (expansion-allocator))]

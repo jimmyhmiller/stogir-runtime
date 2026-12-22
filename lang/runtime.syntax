@@ -6,7 +6,7 @@ word Word;
 comment Comment;
 
 File = Space @file(Item*) !.;
-Item "a declaration" = Language | Use | Grammar | Recover | Errors | Limit
+Item "a declaration" = Language | Use | Grammar | Recover | Tokens | Errors | Limit
      | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives;
 
 # ---- the language as a whole ------------------------------------------------------
@@ -15,7 +15,10 @@ Use      = @use('use' String);
 Grammar  = @grammar('grammar' String);
 # What the nodes of the grammar mean (meaning.syntax).
 Meaning  = @meaning('meaning' String);
+# After an error, what follows is passed over (by the second rule) once a node of the first is done.
 Recover  = @recover('recover' Name 'after' Name);
+# What an error is at: the token there, by this rule; where none is, the rule's label is the error.
+Tokens   = @tokens('tokens' Name);
 # What a program that is refused, or that fails as it runs, says: of a part of it (`token`), of its
 # end, or of none, for those messages; and then of each function it is in, the outermost the script.
 # The status it ends with, if it is refused or if it fails.
