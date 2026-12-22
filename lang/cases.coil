@@ -137,6 +137,11 @@
         (Type::Float [] (format a "(heap/bits {})" code))
         (Type::Truth [] (format a "(if {} 1 0)" code))
         (_ (tree/fail at "this cannot be remembered at a site"))))))
+;;; What a remembered word of type `t` is to the collector (engine/site.coil): an object's
+;;; address (REFERENCE), a value (VALUE), or neither.
+(defn what-of [(t Type)] (-> i64)
+  (if (types/reference? t) 1
+      (match t (Type::Any [] 2) (Type::Constant [_] 2) (Type::Maybe [_] 2) (_ 0))))
 (defn from-word [(at Node) (t Type) (word String)] (-> String)
   (let [a (expansion-allocator)]
     (if (types/reference? t) (format a "(build/object-of b (p/cast (ptr heap/Object) {}))" word)
@@ -153,24 +158,26 @@
 ;;; Where `found` is not empty, that is what the case gives, and not its body.
 (defn done-case [(s (mut Scope)) (o Operation) (k i64) (found String)] (-> String)
   (let [a (expansion-allocator) c (get (.cases o) k) keyed (keyed-of (.m s) o c) (mut out) (StringBuilder::new a) (mut open) 0
-        (mut key) "" (mut words) (list [String])]
+        (mut key) "" (mut words) (list [String]) (mut what) 0 (mut whats) 0]
     (for [i (range 0 (tree/count-of (tree/child c 0)))]
       (let [g (tree/child (tree/child c 0) i)]
         (if (or (tree/tag? g "known") (tree/tag? g "per"))
             (let [x (run/made! (mut s) (tree/child g 1)) code (run/declare! (mut s) (tree/name-of g) (.type x))]
               (format! (mut out) "(let [(mut {}) {}] " code (.code x))
-              (when (tree/tag? g "per") (set! key (word-of g (.type x) code)))
-              (when (get (.found keyed) i) (push! (mut words) (word-of g (.type x) code))))
+              (when (tree/tag? g "per") (set! key (word-of g (.type x) code)) (set! what (what-of (.type x))))
+              (when (get (.found keyed) i)
+                (set! whats (| whats (<< (what-of (.type x)) (* 2 (+ 1 (len words))))))
+                (push! (mut words) (word-of g (.type x) code))))
             (let [test (guard! (mut s) g)]
               (if (and (get (.held keyed) i) (= found ""))
                   ; A test of the key alone that fails says that the case never fits for it.
-                  (do (format! (mut out) "(if (not {}) (site/remember! site {} {} false 0 0 0) (do " test k key) (set! open (+ open 1)))
+                  (do (format! (mut out) "(if (not {}) (site/remember! site {} {} {} false 0 0 0) (do " test k key what) (set! open (+ open 1)))
                   (format! (mut out) "(when {} " test))))
         (set! open (+ open 1))))
     (if (!= found "") (format! (mut out) "(return-from :whole {})" (if (raises? c) "-1" found))
         (let [x (run/made! (mut s) (tree/child c 1))]
           (when (.keyed keyed)
-            (format! (mut out) "(site/remember! site {} {} true" k key)
+            (format! (mut out) "(site/remember! site {} {} {} true" k key (| what whats))
             (for [i (range 0 FOUND)] (format! (mut out) " {}" (if (< i (len words)) (get words i) "0")))
             (push-str! (mut out) ") "))
           (format! (mut out) "(return-from :whole {})" (gives s (tree/child c 1) x))))
@@ -273,7 +280,7 @@
                (cond (.rest p) (format a "(heap/Words :at g-{} :count count-{})" (.name p) (.name p))
                      (types/reference? (.type p)) (format a "(heap/object g-{})" (.name p))
                      :else (format a "g-{}" (.name p)))))
-    (format! (mut (.text to)) "site (site/none)] (frames/from! record) (let [r- (block :whole {} (unreachable))] (frames/back!) r-)))\n" (done-case (mut s) o k ""))))
+    (format! (mut (.text to)) "site (site/none)] (frames/from! record) (let [r- (block :whole {} (unreachable))] (collect/maybe! r-) (frames/back!) r-)))\n" (done-case (mut s) o k ""))))
 
 ;;; ---- by number, for whoever does not know the language --------------------------------------------
 ;;; An operation in compiled code: its cases in turn, each keyed one once for each entry of the site
@@ -374,7 +381,7 @@
 ;;; What the engine has of the language (engine/language.coil).
 (const LANGUAGE "(defn operate :cc (cc/NativeCc::C) [(record u64) (operation i64) (site (ptr i64)) (x (ptr i64)) (count i64)] (-> i64)
   (frames/from! record)
-  (let [r (do-operation operation site (slice::new x count))] (frames/back!) r))
+  (let [r (do-operation operation site (slice::new x count))] (collect/maybe! r) (frames/back!) r))
 (defn counts-of :cc (cc/NativeCc::C) [(i i64)] (-> i64) (counts i))
 (defn whole-of :cc (cc/NativeCc::C) [(operation i64) (k i64)] (-> bool) (whole? operation k))
 (defn rest-of :cc (cc/NativeCc::C) [(operation i64)] (-> bool) (rest? operation))

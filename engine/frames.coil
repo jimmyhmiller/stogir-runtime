@@ -11,12 +11,13 @@
 (import "coil.var" :use [var-static])
 (import "native-backend.jit.code" :as code)
 (import "native-backend.jit.stack" :as stack)
+(import "coil.primitive" :as p)
 
 ;;; A function's code, and for each of its mapped calls, which instruction of its IR it is of.
 (defstruct Known [(code (ptr code/Made)) (function i64) (sites (ArrayList i64))])
 ;;; A function entered and not yet returned from: its word, whether it runs as compiled code, and
-;;; where in its bytecode it is if it does not.
-(defstruct Activation [(function i64) (compiled bool) (at i64)])
+;;; if it does not, where in its bytecode it is, and its words: `count` from `words` have values.
+(defstruct Activation [(function i64) (compiled bool) (at i64) (words (ptr i64)) (count i64)])
 (defstruct Frames [(started bool) (records (ArrayList u64)) (stack stack/Stack) (codes code/Codes) (known (ArrayList Known))
                    (activations (ArrayList Activation))])
 (def the-frames (var-static Frames (zeroed Frames)))
@@ -56,14 +57,18 @@
 
 ;;; ---- activations ------------------------------------------------------------------------------
 (defn activate! [(function i64) (compiled bool)] (-> i64)
-  (let [f (frames)] (push! (field f activations) (Activation :function function :compiled compiled :at 0)) (- (len (.activations f)) 1)))
+  (let [f (frames)] (push! (field f activations) (Activation :function function :compiled compiled :at 0 :words (p/cast (ptr i64) 0) :count 0)) (- (len (.activations f)) 1)))
 (defn deactivate! [] (-> void) (pop! (field (frames) activations)) (do))
-(defn at! [(activation i64) (at i64)] (-> void) (set! (.at (elem (field (frames) activations) activation)) at))
+(defn at! [(activation i64) (at i64) (count i64)] (-> void)
+  (let [x (elem (field (frames) activations) activation)] (set! (.at x) at) (set! (.count x) count)))
+(defn words! [(activation i64) (words (ptr i64)) (count i64)] (-> void)
+  (let [x (elem (field (frames) activations) activation)] (set! (.words x) words) (set! (.count x) count)))
 (defn activations [] (-> (ArrayList Activation)) (.activations (frames)))
 
-;;; Around compiled code that the runtime runs, while it has control from `record`.
+;;; Around compiled code that the runtime runs: the frames of compiled code that called the
+;;; runtime are next, whatever was run between (bytecode, whose calls of the runtime have none).
 (defn entering! [] (-> bool)
-  (let [r (record)] (if (= r (: 0 u64)) false (do (stack/enter! (field (frames) stack) r) true))))
+  (let [r (compiled-record)] (if (= r (: 0 u64)) false (do (stack/enter! (field (frames) stack) r) true))))
 (defn entered! [(was bool)] (-> void) (when was (stack/back! (field (frames) stack))))
 
 ;;; Each frame of compiled code, from the innermost out: the word of its function, and the
@@ -78,3 +83,19 @@
             (when (>= n (len (.sites k))) (panic "a frame is in a call that the compiler did not say of"))
             (push! (mut out) (Frame :function (.function k) :instruction (get (.sites k) n)))))))
     out))
+;;; The words in the frames of compiled code that are values, from the innermost out, as the
+;;; maps of the calls they are in say.
+(defn values [] (-> (ArrayList i64))
+  (let [f (frames) (mut out) (ArrayList::new [i64] (malloc-allocator)) r (compiled-record)]
+    (when (!= r (: 0 u64))
+      (let [(mut w) (stack/walk (field f codes) (field f stack) r)]
+        (while (stack/next! (mut w))
+          (let [c (.code w) s (code/site-of c (.frame w)) roots (.roots (.table (load c)))]
+            (for [i (range (cast i64 (.root s)) (+ (cast i64 (.root s)) (cast i64 (.roots s))))]
+              (let [x (get roots i)]
+                (when (.register x) (panic "a value is in a register at a call of the runtime, where none is looked for"))
+                (when (!= (.kind x) VALUE) (panic "a frame has a word of kind {}, and only values are tracked" (.kind x)))
+                (push! (mut out) (cast i64 (load (code/word-at (.base (.frame w)) (cast i64 (.offset x))))))))))))
+    out))
+;;; The kind of the values compiled code tracks (engine/compile.coil).
+(const VALUE (: 1 u32))

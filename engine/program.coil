@@ -57,7 +57,17 @@
 ;;; The word that is `f` to a language.
 (defn code! [(f ir/Function)] (-> i64)
   (ir/check f)
-  (p/cast i64 (box! (malloc-allocator) Compiled (Compiled :function f :made false :first (zeroed compile/Made) :encoded false :chunk (zeroed bytecode/Chunk) :entries 0))))
+  (let [c (box! (malloc-allocator) Compiled (Compiled :function f :made false :first (zeroed compile/Made) :encoded false :chunk (zeroed bytecode/Chunk) :entries 0))]
+    (functions)
+    (let [x (field the-functions cell)] (push! (field x all) c))
+    (p/cast i64 c)))
+;;; Each function of the program, which stays as long as it does.
+(defstruct Functions [(started bool) (all (ArrayList (ptr Compiled)))])
+(def the-functions (var-static Functions (zeroed Functions)))
+(defn functions [] (-> (ArrayList (ptr Compiled)))
+  (let [f (field the-functions cell)]
+    (when (not (.started f)) (set! (.all f) (ArrayList::new [(ptr Compiled)] (malloc-allocator))) (set! (.started f) true))
+    (.all f)))
 (defn code-of [(word i64)] (-> (ptr Compiled))
   (when (= word 0) (panic "no code is entered"))
   (p/cast (ptr Compiled) word))

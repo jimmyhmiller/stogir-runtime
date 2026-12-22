@@ -10,7 +10,7 @@
 (extern write :cc (cc/NativeCc::C) [i32 (ptr u8) i64] (-> i64))
 
 (defn made [(at (ptr u8)) (length i64)] (-> Bytes) (Bytes :at at :length length))
-(defn room [(length i64)] (-> (ptr u8)) (p/cast (ptr u8) (heap/memory! length)))
+(defn room [(length i64)] (-> (ptr u8)) (p/cast (ptr u8) (heap/block! length)))
 ;;; What is written in the description itself: it stays where the program has it.
 (defn of [(s String)] (-> Bytes) (let [b (cast (slice u8) s)] (made (data b) (len b))))
 (defn join [(a Bytes) (b Bytes)] (-> Bytes)

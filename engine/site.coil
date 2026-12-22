@@ -3,20 +3,39 @@
 ;;; case fits; compiled code made later takes what was found for granted where the key is the same.
 ;;;
 ;;; A site is words: how many entries, and then ENTRIES of WIDTH words each: the case, the key,
-;;; whether the case fits for that key, and up to FOUND words found from the key. A key with which
+;;; whether the case fits for that key, what the key and the found words are to the collector
+;;; (two bits each, the key's lowest: PLAIN, REFERENCE or VALUE), and up to FOUND words found
+;;; from the key. Every site stays as long as the program, and holds what it remembers: compiled
+;;; code takes it for granted. A key with which
 ;;; the case does not fit, as a test of the key alone says, is remembered too, so that compiled code
 ;;; goes on to the next case there. A full site remembers nothing more.
 (module stogir-runtime.engine.site)
 (import "coil.primitive" :as p)
 (import "stogir-runtime.engine.heap" :as heap)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.var" :use [var-static])
+(import "coil.cc" :as cc)
 
 (const ENTRIES 4)
 (const FOUND 3)
-(const WIDTH (+ 3 FOUND))
+(const WIDTH (+ 4 FOUND))
+(const PLAIN 0)
+(const REFERENCE 1)
+(const VALUE 2)
+
+(defstruct Sites [(started bool) (all (ArrayList (ptr i64)))])
+(def the-sites (var-static Sites (zeroed Sites)))
+(defn all [] (-> (ArrayList (ptr i64)))
+  (let [s (field the-sites cell)]
+    (when (not (.started s)) (set! (.all s) (ArrayList::new [(ptr i64)] (malloc-allocator))) (set! (.started s) true))
+    (.all s)))
 
 (defn site! [] (-> (ptr i64))
   (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 1 (* ENTRIES WIDTH)))))]
     (store! at 0)
+    (all)
+    (let [s (field the-sites cell)] (push! (field s all) at))
     at))
 ;;; No site: what is done there is remembered nowhere.
 (defn none [] (-> (ptr i64)) (p/cast (ptr i64) 0))
@@ -32,9 +51,16 @@
 ;;; Of no entry, 0: code that has no entry to go by is never run (cases.coil).
 (defn found [(e (ptr i64)) (i i64)] (-> i64)
   (when (or (< i 0) (>= i FOUND)) (panic "an entry of a site has no word {}" i))
-  (if (none? e) 0 (load (p/index e (+ 3 i)))))
+  (if (none? e) 0 (load (p/index e (+ 4 i)))))
+;;; Each word of each entry that holds an object, as `f` takes it.
+(defn each-held [(site (ptr i64)) (f (fnptr (cc/NativeCc::C) [i64 i64] void))] (-> void)
+  (for [j (range 0 (entries site))]
+    (let [e (entry site j) what (load (p/index e 3))]
+      (for [w (range 0 (+ 1 FOUND))]
+        (let [kind (& (>> what (* 2 w)) 3) word (load (p/index e (if (= w 0) 1 (+ 3 w))))]
+          (when (!= kind PLAIN) (f kind word)))))))
 
-(defn remember! [(site (ptr i64)) (case i64) (key i64) (fits bool) (a i64) (b i64) (c i64)] (-> void)
+(defn remember! [(site (ptr i64)) (case i64) (key i64) (what i64) (fits bool) (a i64) (b i64) (c i64)] (-> void)
   (when (not (none? site))
     (let [(mut known) false]
       (for [j (range 0 (entries site))]
@@ -44,7 +70,8 @@
           (store! e case)
           (store! (p/index e 1) key)
           (store! (p/index e 2) (if fits 1 0))
-          (store! (p/index e 3) a)
-          (store! (p/index e 4) b)
-          (store! (p/index e 5) c)
+          (store! (p/index e 3) what)
+          (store! (p/index e 4) a)
+          (store! (p/index e 5) b)
+          (store! (p/index e 6) c)
           (store! site (+ (entries site) 1)))))))

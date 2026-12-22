@@ -35,6 +35,7 @@
     (when (> (+ base places ROOM) WORDS) (panic "the bytecode's stack is full: {} words" WORDS))
     (set! (.top s) (+ base places ROOM))
     (for [k (range 0 places)] (store! (p/index at k) (if (< k (.params c)) (load (p/index words k)) heap/ABSENT)))
+    (frames/words! activation at places)
     (block :run
       (while true
         (let [op (byte c ip)]
@@ -64,7 +65,8 @@
                   (cond (and (fixed o j) (whole o j)) (do (store! (p/index x j) (read c k ww)) (set! k (+ k ww)))
                         (fixed o j) (do (store! (p/index x j) (get (.constants c) (read c k cw))) (set! k (+ k cw)))
                         :else (do (store! (p/index x j) (load (p/index at (read c k pw)))) (set! k (+ k pw)))))
-                (frames/at! activation ip)
+                ; What the collector finds: the places, and the operands of what is done.
+                (frames/at! activation ip (+ places n))
                 ; Called as compiled code calls it, from no frame of compiled code.
                 (let [v (operate (: 0 u64) o site x n)]
                   (store! (p/index at to) v))

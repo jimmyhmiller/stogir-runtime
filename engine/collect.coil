@@ -1,0 +1,57 @@
+;;; The collector: what the program can reach is marked, from what it has in its hands, and the
+;;; rest is let go (engine/heap.coil). It collects only as a call of the runtime returns, from
+;;; compiled code or from bytecode, so that what that call made and has not given is let go, and
+;;; what it gives is kept.
+;;;
+;;; What the program has in its hands:
+;;;   - the values in the frames of compiled code, as the maps of their calls say (engine/frames.coil);
+;;;   - the places of each function run as bytecode, and the operands of what it is doing;
+;;;   - the words of every function of the program (its constants and fixed operands);
+;;;   - what every site remembers, which compiled code may take for granted (engine/site.coil);
+;;;   - the names (symbols), and the variables of the whole program (globals), and their texts;
+;;;   - what the runtime holds (heap `held`), and what the call gives.
+(module stogir-runtime.engine.collect)
+(import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
+(import "stogir-runtime.engine.heap" :as heap)
+(import "stogir-runtime.engine.ir" :as ir)
+(import "stogir-runtime.engine.site" :as site)
+(import "stogir-runtime.engine.symbols" :as symbols)
+(import "stogir-runtime.engine.frames" :as frames)
+(import "stogir-runtime.engine.program" :as program)
+
+(defn maybe! [(given i64)] (-> void) (when (heap/time?) (collect! given)))
+
+(defn collect! [(given i64)] (-> void)
+  (heap/mark-value! given)
+  (let [(mut vs) (frames/values)] (for [v vs] (heap/mark-value! v)) (free! (mut vs)))
+  (for [a (frames/activations)]
+    (when (not (.compiled a))
+      (for [k (range 0 (.count a))] (heap/mark-value! (load (p/index (.words a) k))))))
+  (for [c (program/functions)] (function! (.function (load c))))
+  (for [s (site/all)] (site/each-held s (fnptr-of held!)))
+  (table! (symbols/table))
+  (table! (symbols/globals))
+  (for [o (.held (load (heap/heap)))] (heap/mark-object! o))
+  (heap/trace!)
+  (heap/sweep!))
+
+(defn function! [(f ir/Function)] (-> void)
+  (heap/mark-value! (.named f))
+  (let [l (.language (.compiler (load (program/program)))) fixed (.fixed l) whole (.whole l)]
+    (for [i (.code f)]
+      (cond (= (.op i) ir/CONSTANT) (heap/mark-value! (.word i))
+            (= (.op i) ir/OPERATE)
+              (for [j (range 0 (len (.args i)))]
+                (when (and (fixed (.a i) j) (not (whole (.a i) j))) (heap/mark-value! (get (.args i) j))))
+            :else (do)))))
+(defn held! :cc (cc/NativeCc::C) [(kind i64) (word i64)] (-> void)
+  (cond (= kind site/REFERENCE) (heap/mark-object! (p/cast (ptr heap/Object) word))
+        (= kind site/VALUE) (heap/mark-value! word)
+        :else (panic "a site remembers a word of no kind the collector knows: {}" kind)))
+(defn table! [(t (ptr symbols/Table))] (-> void)
+  (for [i (range 0 (len (.texts t)))]
+    (let [s (get (.texts t) i)]
+      (when (>= (.length s) 0)
+        (heap/mark-block! (p/cast i64 (.at s)))
+        (heap/mark-value! (get (.values t) i))))))
