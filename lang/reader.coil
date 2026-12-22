@@ -13,6 +13,7 @@
 (import "stogir-runtime.lang.types" :as types)
 (import "stogir-runtime.lang.run" :as run)
 (import "stogir-runtime.lang.cases" :as cases)
+(import "stogir-runtime.lang.meanings" :as meanings)
 
 (const NOTATION (include-str "runtime.syntax"))
 
@@ -45,7 +46,7 @@
   (let [a (expansion-allocator) (mut files) (list [Node]) (mut out) (StringBuilder::new a)]
     (gather! path text (notation) (mut files))
     (let [(mut m) (model/of-files files)]
-      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"stogir-runtime.engine.program\" :as program)\n(import \"stogir-runtime.engine.symbols\" :as symbols)\n(import \"coil.cc\" :as cc)\n")
+      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"stogir-runtime.engine.program\" :as program)\n(import \"stogir-runtime.engine.symbols\" :as symbols)\n(import \"stogir-runtime.engine.meaning\" :as meaning)\n(import \"coil.cc\" :as cc)\n(import \"coil.arraylist\" :use [ArrayList])\n")
       (kinds! (mut out) m)
       (for [f (.functions m)] (when (not (.given f)) (push-str! (mut out) (run/function-text (mut m) f))))
       (when (>= (model/function-named m "symbol") 0)
@@ -55,7 +56,59 @@
         (for [o (.operations m)] (cases/operation! (mut all) (mut m) o))
         (cases/tables! (mut all) (mut m))
         (push-str! (mut out) (finish! (mut (.text all)))))
+      (natives! (mut out) m)
+      (for [f files]
+        (for [item (tree/children f)]
+          (when (tree/tag? item "meaning")
+            (push-str! (mut out) (program-text (mut m) files item (tree/beside (.path (.file f)) (tree/text (tree/child item 0))) (.path (.file f)))))))
       (finish! (mut out)))))
+
+;;; The native functions, each as a function of C that is given words, and as the value it is to a program.
+(defn natives! [(out (mut StringBuilder)) (m model/Model)] (-> void)
+  (let [(mut k) 0 (mut texts) (StringBuilder::new (expansion-allocator)) (mut words) (StringBuilder::new (expansion-allocator))]
+    (for [f (.functions m)]
+      (when (.native f)
+        (format! (mut out) "(defn native-{} :cc (cc/NativeCc::C) [(w (ptr i64)) (n i64)] (-> i64) ({}" k (run/coil-name (.name f)))
+        (for [i (range 0 (len (.params f)))] (format! (mut out) " (load (p/index w {}))" i))
+        (push-str! (mut out) "))\n")
+        (format! (mut texts) " (= k {}) \"{}\"" k (.name f))
+        (format! (mut words) " (= k {}) (heap/value (fn-native_value (heap/object (symbols/named (fnptr-of make-symbol) (text/of \"{}\"))) {} (program/native (fnptr-of native-{}))))" k (.name f) (len (.params f)) k)
+        (set! k (+ k 1))))
+    (when (and (> k 0) (< (model/function-named m "native_value") 0))
+      (primitive/error "there are native functions, and nothing says what one is to a program (natives)"))
+    (format! (mut out) "(const NATIVES {})\n(defn native-text [(k i64)] (-> String) (cond{} :else (panic \"there is no such native function\")))\n" k (finish! (mut texts)))
+    (format! (mut out) "(defn native-word [(k i64)] (-> i64) (cond{} :else (panic \"there is no such native function\")))\n" (finish! (mut words)))))
+
+;;; A program of the language, from its text to what it does: parsed by the grammar, made into
+;;; functions by the meanings, and run.
+(defn program-text [(m (mut model/Model)) (files (ArrayList Node)) (item Node) (path String) (from String)] (-> String)
+  (let [a (expansion-allocator) (mut out) (StringBuilder::new a) (mut grammar) ""]
+    (for [f files] (for [g (tree/children f)] (when (tree/tag? g "grammar") (set! grammar (tree/beside (.path (.file f)) (tree/text (tree/child g 0)))))))
+    (when (= grammar "") (tree/fail item "the meanings are of the nodes of a grammar, and the language has none (grammar \"…\")"))
+    (for [o ["Closure" "Capture" "Cell" "Captured" "GetCell" "SetCell"]]
+      (when (< (model/operation-named m o) 0)
+        (tree/fail item (format a "the engine makes functions and cells with operations of the language, and there is no {} (see lox/values.rt)" o))))
+    (when (< (model/constant-named m "Nil") 0) (tree/fail item "a meaning's nil is the value's constant Nil, and there is none"))
+    (when (< (model/function-named m "symbol") 0) (tree/fail item "the meanings name names, and nothing says what a name is (symbols)"))
+    (format! (mut out) "(const GRAMMAR \"{}\")\n(const meaning-nil {})\n" (escaped (tree/load-text grammar from)) (run/constant-code (model/constant-named m "Nil")))
+    (push-str! (mut out) "(defn meaning-name [(t String)] (-> i64) (symbols/named (fnptr-of make-symbol) (text/of t)))\n")
+    (when (>= (model/function-named m "global") 0)
+      (push-str! (mut out) "(defn make-global :cc (cc/NativeCc::C) [(t heap/Bytes)] (-> i64) (heap/value (fn-global (heap/object (symbols/named (fnptr-of make-symbol) t)))))\n")
+      (push-str! (mut out) "(defn meaning-global [(t String)] (-> i64) (symbols/named-in (symbols/globals) (fnptr-of make-global) (text/of t)))\n"))
+    (push-str! (mut out) "(defn meaning-operations [] (-> meaning/Operations)\n  (meaning/Operations :closure operation-Closure :capture operation-Capture :cell operation-Cell :captured operation-Captured :get-cell operation-GetCell :set-cell operation-SetCell :yes YES :no NO :nil meaning-nil))\n")
+    (push-str! (mut out) (meanings/meanings-text m path from))
+    (push-str! (mut out) "(defn meaning-pass [(source (ptr meaning/Source)) (captured (ArrayList bool)) (first bool)] (-> (ptr meaning/Compiling))\n  (let [c (meaning/compiling (meaning-operations) captured first)]\n    (meaning/begin! c \"script\" \"script\" \"\" (meaning/no-names))\n    (mean c (meaning/root source))\n    c))\n")
+    (push-str! (mut out) "(defn run-program [(path String) (text String)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds))\n  (program/start! (language))\n  (let [source (meaning/parse GRAMMAR (meaning-through) path text) one (meaning-pass source (meaning/no-captured) true)]\n    (meaning/run! (meaning-pass source (meaning/captured-of one) false))))\n")
+    (finish! (mut out))))
+(defn escaped [(text String)] (-> String)
+  (let [(mut out) (StringBuilder::new (expansion-allocator))]
+    (for [i (range 0 (len text))]
+      (let [ch (get text i)]
+        (cond (= ch #\\) (push-str! (mut out) "\\\\")
+              (= ch #\") (push-str! (mut out) "\\\"")
+              (= ch #\newline) (push-str! (mut out) "\\n")
+              :else (push! (mut out) ch))))
+    (finish! (mut out))))
 
 ;;; What each kind of object is made of, for the collector.
 (defn kinds! [(out (mut StringBuilder)) (m model/Model)] (-> void)

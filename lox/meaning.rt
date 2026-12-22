@@ -1,7 +1,12 @@
 # What each node of the grammar means. A child that is named is evaluated there; a node
 # with several meanings has the first that fits.
 
-eval program(all...) = { all...; return nil }
+# An operand with no operator is what the grammar's levels of operators make of it.
+through or, and, binary
+
+eval program(all...) = { natives n v { DefineGlobal(global n, v) }; all...; return nil }
+# A function's body; what it gives if it does not return.
+eval function(_, body) = { body; if within initializer { return variable "this" } else { return nil } }
 eval block(all...)   = scope { all... }
 eval nothing()       = nil
 eval expression(e)   = e

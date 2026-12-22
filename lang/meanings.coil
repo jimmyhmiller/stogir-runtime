@@ -1,0 +1,318 @@
+;;; What the nodes of a language's grammar mean (meaning.syntax), as Coil that makes the IR of a
+;;; program with engine/meaning.coil. Compile-time only.
+;;;
+;;; For each tag there is a function `mean-TAG`, which tries the meanings of that tag in the order
+;;; they are written, and `mean`, which goes by a node's tag. Every expression of a meaning is Coil
+;;; that gives a place of the function being made, or -1 where it gives nothing (a loop, say).
+(module stogir-runtime.lang.meanings)
+(import "coil.primitive" :as primitive)
+(import "coil.meta" :use [expansion-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.string" :use [format format! StringBuilder])
+(import "coil.result" :use [Ok Err])
+(import "coil.langkit.grammar" :as grammar)
+(import "coil.langkit.peg" :as peg)
+(import "stogir-runtime.lang.tree" :as tree :use [Node])
+(import "stogir-runtime.lang.model" :as model :use [Model list])
+(import "stogir-runtime.lang.types" :as types)
+(import "stogir-runtime.lang.run" :as run)
+
+(const NOTATION (include-str "meaning.syntax"))
+(defn notation [] (-> peg/Grammar)
+  (match (grammar/read NOTATION (expansion-allocator))
+    (Ok [g] g)
+    (Err [d] (do (primitive/error (.message d)) (unreachable)))))
+
+;;; A part of the node a meaning is of, that the meaning names: which of the bindings it is, and
+;;; whether it is any number of nodes. Or a name that is given here as Coil (`code`).
+(defstruct Part [(name String) (index i64) (all bool) (code String)])
+(defstruct Gen [(m (ptr Model)) (parts (ArrayList Part)) (count i64)])
+
+(defn fresh! [(g (mut Gen)) (what String)] (-> String)
+  (set! (.count g) (+ (.count g) 1))
+  (format (expansion-allocator) "{}-{}" what (.count g)))
+(defn quoted [(text String)] (-> String) (format (expansion-allocator) "\"{}\"" text))
+
+(defn part-named [(g Gen) (name String)] (-> (Option Part))
+  (let [(mut found) (None [Part])]
+    (for [p (.parts g)] (when (= (.name p) name) (set! found (Some p))))
+    found))
+
+;;; ---- patterns -------------------------------------------------------------------------------
+(defn pattern! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator)]
+    (cond
+      (tree/tag? n "one")
+        (do (bind! (mut g) n false) "(meaning/pattern meaning/ONE \"\" (meaning/no-patterns))")
+      (tree/tag? n "all")
+        (do (bind! (mut g) n true) "(meaning/pattern meaning/ALL \"\" (meaning/no-patterns))")
+      (tree/tag? n "any") "(meaning/pattern meaning/ANY \"\" (meaning/no-patterns))"
+      (tree/tag? n "text") (format a "(meaning/pattern meaning/TEXT {} (meaning/no-patterns))" (quoted (tree/raw (tree/child n 0))))
+      (tree/tag? n "node") (format a "(meaning/pattern meaning/NODE {} {})" (quoted (tree/name-of n)) (patterns! (mut g) n))
+      :else (tree/fail n "the compiler knows no such part of a pattern"))))
+;;; The patterns of a node's parts, as a slice.
+(defn patterns! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) (mut out) (StringBuilder::new a) kids (tree/children n)]
+    (if (= (len kids) 1)
+        "(meaning/no-patterns)"
+        (do (push-str! (mut out) "[")
+            (for [i (range 1 (len kids))] (format! (mut out) " {}" (pattern! (mut g) (get kids i))))
+            (push-str! (mut out) "]")
+            (finish! (mut out))))))
+(defn bind! [(g (mut Gen)) (n Node) (all bool)] (-> void)
+  (let [name (tree/name-of n)]
+    (when (not (tree/none? (match (part-named g name) (Some [_] (Some n)) (None [] (None [Node])))))
+      (tree/fail n "a meaning names each part once"))
+    (push! (mut (.parts g)) (Part :name name :index (len (.parts g)) :all all :code ""))))
+
+;;; ---- names --------------------------------------------------------------------------------------
+;;; The text a name of the program is, from a part or a quoted string (`Variable1`).
+(defn name-text! [(g (mut Gen)) (n Node)] (-> String)
+  (let [inner (tree/child n 0)]
+    (if (tree/tag? inner "string")
+        (quoted (tree/raw inner))
+        (text-of! (mut g) inner))))
+(defn text-of! [(g (mut Gen)) (n Node)] (-> String)
+  (let [name (tree/text n)]
+    (match (part-named g name)
+      (Some [p] (cond (!= (.code p) "") (.code p)
+                      (.all p) (tree/fail n "this names many parts; a name is one")
+                      :else (format (expansion-allocator) "(meaning/text (meaning/one-of b {}))" (.index p))))
+      (None [] (tree/fail n "no part of the node is called this")))))
+;;; `name X`: the word of the name of the program that X says.
+(defn symbol-word! [(g (mut Gen)) (n Node)] (-> String)
+  (when (< (model/function-named (load (.m g)) "symbol") 0) (tree/fail n "nothing says what a name is (symbols)"))
+  (let [inner (tree/child n 0)
+        text (if (tree/tag? inner "string") (quoted (tree/raw inner)) (text-of! (mut g) inner))]
+    (format (expansion-allocator) "(meaning-name {})" text)))
+(defn global-word! [(g (mut Gen)) (n Node)] (-> String)
+  (when (< (model/function-named (load (.m g)) "global") 0) (tree/fail n "nothing says what a global is (globals)"))
+  (format (expansion-allocator) "(meaning-global {})" (text-of! (mut g) (tree/child n 0))))
+
+;;; ---- expressions -------------------------------------------------------------------------------
+;;; Whether an expression is a word fixed when the program is compiled: what a fixed operand is given.
+(defn word! [(g (mut Gen)) (n Node)] (-> String)
+  (cond (tree/tag? n "symbol") (symbol-word! (mut g) n)
+        (tree/tag? n "global") (global-word! (mut g) n)
+        (tree/tag? n "nil") "meaning-nil"
+        :else (tree/fail n "a fixed operand is given a name or a global")))
+
+(defn expr! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator)]
+    (cond
+      (tree/tag? n "block") (block! (mut g) n)
+      (tree/tag? n "if") (if! (mut g) n)
+      (tree/tag? n "loop") (format a "(do (meaning/loop! c) {} (meaning/loop-end! c) -1)" (expr! (mut g) (tree/child n 0)))
+      (tree/tag? n "break")
+        (let [u (tree/child n 0)]
+          (when (or (tree/tag? u "when") (not (tree/tag? (tree/child u 0) "truth"))) (tree/fail u "a loop is left unless what is tested is true: break unless truth(…)"))
+          (format a "(do (meaning/break-unless! c {}) -1)" (expr! (mut g) (tree/child (tree/child u 0) 0))))
+      (tree/tag? n "return") (format a "(do (meaning/return! c (meaning/given {})) -1)" (expr! (mut g) (tree/child n 0)))
+      (tree/tag? n "refuse") (refuse! (mut g) n)
+      (tree/tag? n "declare") (declare! (mut g) n)
+      (tree/tag? n "let")
+        (let [v (fresh! (mut g) "let")]
+          (format a "(let [{} (meaning/given {})] (meaning/let! c {} {}) {})" v (expr! (mut g) (tree/child n 1)) (quoted (tree/name-of n)) v v))
+      (tree/tag? n "scope")
+        (let [v (fresh! (mut g) "scope") within (tree/children (tree/child n 0)) (mut names) (StringBuilder::new a)]
+          (if (= (len within) 0)
+              (push-str! (mut names) "(meaning/no-names)")
+              (do (push-str! (mut names) "[") (for [w within] (format! (mut names) " {}" (quoted (tree/text w)))) (push-str! (mut names) "]")))
+          (format a "(do (meaning/open! c {}) (let [{} {}] (meaning/close! c) {}))" (finish! (mut names)) v (expr! (mut g) (tree/child n 1)) v))
+      (tree/tag? n "closure") (closure! (mut g) n)
+      (tree/tag? n "variable") (variable! (mut g) n)
+      (tree/tag? n "assigned") (assigned! (mut g) n)
+      (tree/tag? n "constant") (constant! (mut g) n)
+      (tree/tag? n "natives") (natives! (mut g) n)
+      (tree/tag? n "truth") (tree/fail n "truth(…) is a test, which gives nothing: if truth(…) { … }")
+      (or (tree/tag? n "symbol") (tree/tag? n "global")) (format a "(meaning/constant! c {})" (word! (mut g) n))
+      (tree/tag? n "true") "(meaning/truth! c true)"
+      (tree/tag? n "false") "(meaning/truth! c false)"
+      (tree/tag? n "nil") "(meaning/nil! c)"
+      (tree/tag? n "do") (do! (mut g) n)
+      (tree/tag? n "child") (child! (mut g) (tree/child n 0))
+      :else (tree/fail n "the compiler knows no such meaning"))))
+
+;;; A part named: what it means, here. A name that is no part is let (`let`), by a meaning around.
+(defn child! [(g (mut Gen)) (n Node)] (-> String)
+  (let [name (tree/text n) a (expansion-allocator)]
+    (match (part-named g name)
+      (Some [p] (cond (!= (.code p) "") (.code p)
+                      (.all p) (tree/fail n "this names many parts: NAME... where they are, each in turn")
+                      :else (format a "(mean c (meaning/one-of b {}))" (.index p))))
+      (None [] (format a "(meaning/bound c {})" (quoted name))))))
+(defn all-of [(g Gen) (n Node)] (-> String)
+  (match (part-named g (tree/text n))
+    (Some [p] (if (.all p) (format (expansion-allocator) "(meaning/all-of b {})" (.index p)) (tree/fail n "this names one part; NAME... is for many")))
+    (None [] (tree/fail n "no part of the node is called this"))))
+
+(defn block! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) lets (fresh! (mut g) "lets") v (fresh! (mut g) "v") (mut out) (StringBuilder::new a)]
+    (format! (mut out) "(let [{} (meaning/lets c) (mut {}) -1]" lets v)
+    (for [step (tree/children n)]
+      (if (tree/tag? step "spread")
+          (let [x (fresh! (mut g) "x")] (format! (mut out) " (for [{} {}] (set! {} (mean c {})))" x (all-of g (tree/child step 0)) v x))
+          (format! (mut out) " (set! {} {})" v (expr! (mut g) step))))
+    (format! (mut out) " (meaning/unlet! c {}) {})" lets v)
+    (finish! (mut out))))
+
+;;; A test that is known as the program is compiled (within, same), as Coil that gives a bool.
+(defn known-test! [(g (mut Gen)) (t Node)] (-> String)
+  (let [a (expansion-allocator)]
+    (cond (tree/tag? t "within") (format a "(meaning/within? c {})" (quoted (tree/text (tree/child t 0))))
+          (tree/tag? t "same") (format a "(= {} {})" (text-of! (mut g) (tree/child t 0)) (text-of! (mut g) (tree/child t 1)))
+          :else (tree/fail t "this is known only as the program runs: here it is to be known as it is compiled (within, same)"))))
+
+(defn if! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) t (tree/child n 0) two (= (tree/count-of n) 3)]
+    (if (tree/tag? t "truth")
+        (let [r (fresh! (mut g) "r") br (fresh! (mut g) "br") j (fresh! (mut g) "j") y (fresh! (mut g) "y") o (fresh! (mut g) "o")
+              test (expr! (mut g) (tree/child t 0)) yes (expr! (mut g) (tree/child n 1))]
+          (if two
+              (format a "(let [{} (meaning/place! c) {} (meaning/branch! c (meaning/given {}))] (let [{} {}] (when (>= {} 0) (meaning/move! c {} {}))) (let [{} (meaning/jump! c)] (meaning/to! c {} (meaning/here c)) (let [{} {}] (when (>= {} 0) (meaning/move! c {} {}))) (meaning/to! c {} (meaning/here c))) {})"
+                      r br test y yes y r y j br o (expr! (mut g) (tree/child n 2)) o r o j r)
+              (format a "(let [{} (meaning/branch! c (meaning/given {}))] {} (meaning/to! c {} (meaning/here c)) -1)" br test yes br)))
+        (if two
+            (format a "(if {} {} {})" (known-test! (mut g) t) (expr! (mut g) (tree/child n 1)) (expr! (mut g) (tree/child n 2)))
+            (format a "(if {} {} -1)" (known-test! (mut g) t) (expr! (mut g) (tree/child n 1)))))))
+
+(defn refuse! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) message (quoted (tree/raw (tree/child n 0))) at (tree/child n 1)
+        node (match (part-named g (tree/text at))
+               (Some [p] (if (or (.all p) (!= (.code p) "")) (tree/fail at "a refusal is at one part") (format a "(meaning/one-of b {})" (.index p))))
+               (None [] (tree/fail at "no part of the node is called this")))
+        when (if (= (tree/count-of n) 2)
+                 "true"
+                 (let [u (tree/child n 2) test (known-test! (mut g) (tree/child u 0))]
+                   (if (tree/tag? u "unless") (format a "(not {})" test) test)))]
+    (format a "(do (when {} (meaning/refuse! c {} {})) -1)" when node message)))
+
+(defn declare! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) name (name-text! (mut g) (tree/child n 0)) var (fresh! (mut g) "var") v (fresh! (mut g) "v")
+        value (expr! (mut g) (tree/child n 2))
+        scoped (if (tree/tag? (tree/child n 1) "after")
+                   (format a "(let [{} (meaning/given {}) {} (meaning/declare! c {})] (meaning/define! c {} {}) -1)" v value var name var v)
+                   (format a "(let [{} (meaning/declare! c {}) {} (meaning/given {})] (meaning/define! c {} {}) -1)" var name v value var v))
+        otherwise (if (= (tree/count-of n) 4)
+                      (format a "(do {} -1)" (expr! (mut g) (tree/child n 3)))
+                      (format a "(meaning/unscoped c {})" name))]
+    (format a "(if (meaning/scoped? c) {} {})" scoped otherwise)))
+
+(defn variable! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) f (fresh! (mut g) "found") name (name-text! (mut g) (tree/child n 0))
+        otherwise (if (= (tree/count-of n) 2) (expr! (mut g) (tree/child n 1)) (format a "(meaning/unfound c {})" name))]
+    (format a "(let [{} (meaning/find c {})] (if (meaning/found? {}) (meaning/read! c {}) {}))" f name f f otherwise)))
+;;; `variable n = v else …`: v is done once, before it is known where n is; in what is done
+;;; otherwise, v is what it gave.
+(defn assigned! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) f (fresh! (mut g) "found") v (fresh! (mut g) "v") name (name-text! (mut g) (tree/child n 0))
+        given (tree/child n 1) value (expr! (mut g) given)
+        otherwise (if (= (tree/count-of n) 3)
+                      (if (tree/tag? given "child")
+                          (let [before (len (.parts g))]
+                            (push! (mut (.parts g)) (Part :name (tree/text (tree/child given 0)) :index -1 :all false :code v))
+                            (let [x (expr! (mut g) (tree/child n 2))] (pop! (mut (.parts g))) x))
+                          (tree/fail given "what is assigned is done once, so it is to be a part here, or no else"))
+                      (format a "(meaning/unfound c {})" name))]
+    (format a "(let [{} (meaning/given {}) {} (meaning/find c {})] (if (meaning/found? {}) (do (meaning/write! c {} {}) {}) {}))" v value f name f f v v otherwise)))
+
+;;; `closure f of n as kind with "slot"`: the function that node f is, made where it is, and a
+;;; closure of it here. What f means is its body.
+(defn closure! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) node (tree/child n 0)
+        fnode (match (part-named g (tree/text node))
+                (Some [p] (if (or (.all p) (!= (.code p) "")) (tree/fail node "a closure is of one part") (format a "(meaning/one-of b {})" (.index p))))
+                (None [] (tree/fail node "no part of the node is called this")))
+        name (name-text! (mut g) (tree/child n 1))
+        within (tree/children (tree/child n 2))
+        kind (if (= (len within) 0) "\"function\"" (quoted (tree/text (get within 0))))
+        slot (if (= (tree/count-of n) 4) (quoted (tree/raw (tree/child (tree/child n 3) 0))) "\"\"")
+        f (fresh! (mut g) "f") ps (fresh! (mut g) "params") inner (fresh! (mut g) "inner") made (fresh! (mut g) "made")]
+    (format a "(let [{} {} {} (meaning/params {}) {} (do (meaning/begin! c {} {} {} (slice {})) (meaning/current c))] (mean c {}) (let [{} (meaning/end! c)] (meaning/closure! c {} {} (meaning-name {}) (len {}))))"
+            f fnode ps f inner name kind slot ps f made made inner name ps)))
+
+(defn constant! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) what (tree/child n 0) m (load (.m g))]
+    (if (tree/tag? what "number")
+        (format a "(meaning/constant! c (heap/bits (meaning/number {})))" (part-node! (mut g) (tree/child what 0)))
+        (let [k (model/object-named m (tree/text (tree/child what 0))) field (tree/text (tree/child what 1))]
+          (when (< k 0) (tree/fail (tree/child what 0) "there is no object of this name"))
+          (let [fields (.fields (get (.objects m) k)) i (model/field-named m k field)]
+            (when (< i 0) (tree/fail (tree/child what 1) "the object has no such field"))
+            (when (!= (len fields) 1) (tree/fail what "a constant object is made of one field, that it is given"))
+            (when (not (types/same? (.type (get fields i)) (model/Type::Bytes))) (tree/fail (tree/child what 1) "a constant object is given the text of a part, and this field is no Bytes"))
+            (format a "(meaning/constant! c (let [made- (heap/make! {})] (store! (heap/word [heap/Bytes] made- {}) (meaning/bytes {})) (heap/value made-)))"
+                    k (run/field-place m k i) (part-node! (mut g) (tree/child what 2))))))))
+(defn part-node! [(g (mut Gen)) (n Node)] (-> String)
+  (match (part-named g (tree/text n))
+    (Some [p] (if (or (.all p) (!= (.code p) "")) (tree/fail n "this is to be one part of the node") (format (expansion-allocator) "(meaning/one-of b {})" (.index p))))
+    (None [] (tree/fail n "no part of the node is called this"))))
+
+;;; `natives n v { … }`: for each native function of the language, with n its name and v the value
+;;; that it is (natives(…)).
+(defn natives! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) k (fresh! (mut g) "k") v (fresh! (mut g) "native") t (fresh! (mut g) "text")
+        lets (fresh! (mut g) "lets")]
+    (when (< (model/function-named (load (.m g)) "native_value") 0) (tree/fail n "nothing says what a native function is (natives)"))
+    (push! (mut (.parts g)) (Part :name (tree/text (tree/child n 0)) :index -1 :all false :code t))
+    (push! (mut (.parts g)) (Part :name (tree/text (tree/child n 1)) :index -1 :all false :code v))
+    (let [body (expr! (mut g) (tree/child n 2))]
+      (pop! (mut (.parts g))) (pop! (mut (.parts g)))
+      (format a "(do (for [{} (range 0 NATIVES)] (let [{} (native-text {}) {} (meaning/constant! c (native-word {}))] {})) -1)" k t k v k body))))
+
+;;; An operation of the language, or the meaning of a node made of the parts given.
+(defn do! [(g (mut Gen)) (n Node)] (-> String)
+  (let [a (expansion-allocator) m (load (.m g)) name (tree/name-of n) args (tree/children n) o (model/operation-named m name)
+        list (fresh! (mut g) "args") (mut out) (StringBuilder::new a)]
+    (if (>= o 0)
+        (let [params (.params (get (.operations m) o)) (mut j) 0]
+          (format! (mut out) "(let [(mut {}) (meaning/no-args)]" list)
+          (for [i (range 1 (len args))]
+            (let [arg (get args i)]
+              (when (>= j (len params)) (tree/fail arg (format a "{} takes {} operands" name (len params))))
+              (let [p (get params j)]
+                (cond (tree/tag? arg "spread")
+                        (let [x (fresh! (mut g) "x")]
+                          (when (not (.rest p)) (tree/fail arg "only the rest of the operands are given as many"))
+                          (format! (mut out) " (for [{} {}] (push! (mut {}) (mean c {})))" x (all-of g (tree/child arg 0)) list x))
+                      (.fixed p) (do (format! (mut out) " (push! (mut {}) {})" list (word! (mut g) arg)) (set! j (+ j 1)))
+                      (.rest p) (format! (mut out) " (push! (mut {}) (meaning/given {}))" list (expr! (mut g) arg))
+                      :else (do (format! (mut out) " (push! (mut {}) (meaning/given {}))" list (expr! (mut g) arg)) (set! j (+ j 1)))))))
+          (while (and (< j (len params)) (.rest (get params j))) (set! j (+ j 1)))
+          (when (< j (len params)) (tree/fail n (format a "{} takes {} operands" name (len params))))
+          (format! (mut out) " (meaning/operate! c operation-{} {}))" name list)
+          (finish! (mut out)))
+        (do (format! (mut out) "(let [(mut {}) (meaning/no-nodes)]" list)
+            (for [i (range 1 (len args))]
+              (let [arg (get args i)]
+                (cond (tree/tag? arg "spread") (format! (mut out) " (for [x- {}] (push! (mut {}) x-))" (all-of g (tree/child arg 0)) list)
+                      (tree/tag? arg "child") (format! (mut out) " (push! (mut {}) {})" list (part-node! (mut g) (tree/child arg 0)))
+                      :else (tree/fail arg "a meaning is of parts of the node"))))
+            (format! (mut out) " (mean-{} c at (slice {})))" name list)
+            (finish! (mut out))))))
+
+;;; ---- the whole -------------------------------------------------------------------------------------
+(defn meanings-text [(m (ptr Model)) (path String) (from String)] (-> String)
+  (let [a (expansion-allocator) root (tree/parse path (tree/load-text path from) (notation))
+        (mut evals) (list [Node]) (mut through) (StringBuilder::new a) (mut tags) (list [String]) (mut out) (StringBuilder::new a)]
+    (for [item (tree/children root)]
+      (if (tree/tag? item "through")
+          (for [t (tree/children item)] (format! (mut through) " {}" (quoted (tree/text t))))
+          (push! (mut evals) item)))
+    (let [names (finish! (mut through))]
+      (format! (mut out) "(defn meaning-through [] (-> (ArrayList String)) (meaning/listed {}))\n" (if (= (len names) 0) "(meaning/no-names)" (format a "[{}]" names))))
+    (for [e evals] (let [t (tree/name-of (tree/child e 0)) (mut known) false]
+                     (for [k tags] (when (= k t) (set! known true)))
+                     (when (not known) (push! (mut tags) t))))
+    (for [t tags]
+      (format! (mut out) "(defn mean-{} [(c (ptr meaning/Compiling)) (at meaning/Node) (kids (slice meaning/Node))] (-> i64)\n  (block :meant" t)
+      (for [e evals]
+        (when (= (tree/name-of (tree/child e 0)) t)
+          (let [(mut g) (Gen :m m :parts (list [Part]) :count 0) pattern (patterns! (mut g) (tree/child e 0))]
+            (format! (mut out) "\n    (let [(mut b) (meaning/bindings)] (when (meaning/fits-top? {} at kids (mut b)) (return-from :meant {})))"
+                     pattern (expr! (mut g) (tree/child e 1))))))
+      (format! (mut out) "\n    (meaning/no-meaning at {})))\n" (quoted t)))
+    (push-str! (mut out) "(defn mean [(c (ptr meaning/Compiling)) (n meaning/Node)] (-> i64)\n  (let [t (meaning/tag n)]\n    (cond")
+    (for [t tags] (format! (mut out) "\n      (= t {}) (mean-{} c n (slice (meaning/children n)))" (quoted t) t))
+    (push-str! (mut out) "\n      :else (meaning/no-meaning n t))))\n")
+    (finish! (mut out))))

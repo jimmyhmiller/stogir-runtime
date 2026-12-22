@@ -7,12 +7,14 @@ comment Comment;
 
 File = Space @file(Item*) !.;
 Item "a declaration" = Language | Use | Grammar | Recover | Errors | Limit
-     | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols;
+     | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives;
 
 # ---- the language as a whole ------------------------------------------------------
 Language = @language('language' Name);
 Use      = @use('use' String);
 Grammar  = @grammar('grammar' String);
+# What the nodes of the grammar mean (meaning.syntax).
+Meaning  = @meaning('meaning' String);
 Recover  = @recover('recover' Name 'after' Name);
 Errors   = @errors('errors' '{' @syntax('syntax' Template) @bare('bare' String (',' String)*)
                    @runtime('runtime' Template) @frame('frame' Template) @status(Status Status) '}');
@@ -40,6 +42,10 @@ Native = @native('native' Name '(' @params(Params?) ')' Body);
 Enters = @enters('enters' '(' Name ':' Type ')' '=' Expr);
 # What a name written in the program is (`name "…"`), made once for each text.
 Symbols = @symbols('symbols' '(' Name ')' ':' Type '=' Expr);
+# What a variable of the whole program is (`global n` in a meaning), made once for each name.
+Globals = @globals('globals' '(' @params(Params) ')' @gives(':' Type) Body);
+# What a native function is to a program, from its name, how many it takes, and its code.
+Natives = @natives('natives' '(' @params(Params) ')' @gives(':' Type) Body);
 Truth  = @truth('truth' '(' Name ')' '=' Expr);
 Show   = @show('show' '(' Name ')' @cases(Case+));
 

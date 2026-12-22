@@ -36,6 +36,11 @@ show(v)
 
 fn function_text(f: Function): Bytes = if f.name is Name { "<fn {f.name}>" } else { "<script>" }
 
+# A variable of the whole program, made once for each name, with no value until it is defined.
+globals(n: Name): Global = new Global { name: n, value: none }
+# What a native function is to a program.
+natives(n: Name, arity: Int, code: NativeCode): Native = new Native { name: n, arity: arity, code: code }
+
 native clock() = seconds()
 
 # ---- what the engine makes of the program's functions (engine/meaning.coil) ------------------------

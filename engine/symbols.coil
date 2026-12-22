@@ -39,8 +39,12 @@
     (set! (field t values) at v)))
 
 ;;; The name that says `s`, made by `make` if there is none yet.
-(defn named [(make (fnptr (cc/NativeCc::C) [Bytes] i64)) (s Bytes)] (-> i64)
-  (let [t (table)]
+(defn named [(make (fnptr (cc/NativeCc::C) [Bytes] i64)) (s Bytes)] (-> i64) (named-in (table) make s))
+;;; Another table of the same: the variables of the whole program, say, one for each name.
+(def the-globals (var-static Table (zeroed Table)))
+(defn globals [] (-> (ptr Table)) (field the-globals cell))
+(defn named-in [(t (ptr Table)) (make (fnptr (cc/NativeCc::C) [Bytes] i64)) (s Bytes)] (-> i64)
+  (let []
     (when (= (len (.texts t)) 0) (grow! t))
     (let [at (place t s)]
       (if (>= (.length (get (.texts t) at)) 0)
