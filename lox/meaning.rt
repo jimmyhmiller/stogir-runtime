@@ -44,7 +44,7 @@ eval or(a, more...)  = { let x = a; if truth(x) { x } else { or(more...) } }
 
 # ---- operators ------------------------------------------------------------------------------------------
 eval number(text)  = constant number(text)
-eval string(text)  = constant new String { bytes: text }
+eval quoted(string(text)) = constant new String { bytes: text }
 eval true(_)       = true
 eval false(_)      = false
 eval nil(_)        = nil

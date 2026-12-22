@@ -19,6 +19,7 @@
 (import "coil.cc" :as cc)
 (import "coil.math" :use [max min])
 (import "stogir-runtime.engine.parse" :as parse)
+(import "stogir-runtime.engine.bytecode" :as bytecode)
 (import "coil.string" :use [format])
 (import "coil.langkit.peg" :as peg)
 (import "stogir-runtime.engine.heap" :as heap)
@@ -62,9 +63,15 @@
     out))
 ;;; What is made from now is of node `n`, until `back!` with what this gives.
 (defn at! [(c (ptr Compiling)) (n Node)] (-> i64)
+  (push! (field c nodes) n)
   (if (< (.current c) 0) 0 (let [f (function c) was (.line f)] (set! (.line f) (line n)) was)))
 (defn at-back! [(c (ptr Compiling)) (was i64)] (-> void)
+  (pop! (field c nodes))
   (when (>= (.current c) 0) (set! (.line (function c)) was)))
+;;; The node what is made is of.
+(defn node [(c (ptr Compiling))] (-> Node)
+  (when (= (len (.nodes c)) 0) (panic "something is made of no node"))
+  (get (.nodes c) (- (len (.nodes c)) 1)))
 
 ;;; ---- what the compiler has to know of the language -----------------------------------------------------------
 ;;; The numbers of the operations closures and cells are made with, and the words of its constants.
@@ -80,7 +87,7 @@
 (defstruct Capture [(name String) (local bool) (index i64)])
 (defstruct Context
   [(f ir/Function) (kind String) (outer i64) (vars (ArrayList Var)) (depth i64) (captures (ArrayList Capture))
-   (within (ArrayList Within)) (loops (ArrayList Loop)) (given i64)])
+   (within (ArrayList Within)) (loops (ArrayList Loop)) (given i64) (constants i64) (slot i64)])
 (defstruct Within [(name String) (depth i64)])
 (defstruct Loop [(top i64) (breaks (ArrayList i64))])
 ;;; Whether a node is, to a pattern of another tag, its one part.
@@ -92,26 +99,37 @@
 (defstruct Let [(name String) (place i64) (context i64)])
 (defstruct Refusal [(line i64) (at String) (message String) (position i64)])
 
+;;; `format`: the language's bytecode, whose limits a function is made within; none if it has none.
 (defstruct Compiling
   [(operations Operations) (contexts (ArrayList Context)) (current i64) (first bool)
-   (captured (ArrayList bool)) (declared i64) (lets (ArrayList Let)) (refusals (ArrayList Refusal)) (quiet bool)])
+   (captured (ArrayList bool)) (declared i64) (lets (ArrayList Let)) (refusals (ArrayList Refusal)) (quiet bool)
+   (nodes (ArrayList Node)) (format (ptr bytecode/Format))])
 
-(defn compiling [(o Operations) (captured (ArrayList bool)) (first bool)] (-> (ptr Compiling))
+(defn compiling [(o Operations) (format (ptr bytecode/Format)) (captured (ArrayList bool)) (first bool)] (-> (ptr Compiling))
   (let [a (malloc-allocator)]
     (box! a Compiling (Compiling :operations o :contexts (ArrayList::new [Context] a) :current -1 :first first :captured captured :declared 0
-               :lets (ArrayList::new [Let] a) :refusals (ArrayList::new [Refusal] a) :quiet false))))
+               :lets (ArrayList::new [Let] a) :refusals (ArrayList::new [Refusal] a) :quiet false
+               :nodes (ArrayList::new [Node] a) :format format))))
+(defn no-format [] (-> (ptr bytecode/Format)) (p/cast (ptr bytecode/Format) 0))
+(defn bytecode? [(c (ptr Compiling))] (-> bool) (!= (p/cast i64 (.format c)) 0))
+;;; What is made last, within the bytecode's room for the function's constants.
+(defn made! [(c (ptr Compiling))] (-> void)
+  (when (bytecode? c)
+    (let [f (load (.format c)) g (function c) i (get (.code g) (- (ir/here (load g)) 1)) x (context c) n (bytecode/constants f i)]
+      (set! (.constants x) (+ (.constants x) n))
+      (when (and (> n 0) (> (.constants x) (bytecode/room (.constant f)))) (refuse! c (node c) (.constants-said f))))))
 (defn no-captured [] (-> (ArrayList bool)) (ArrayList::new [bool] (malloc-allocator)))
 (defn captured-of [(c (ptr Compiling))] (-> (ArrayList bool)) (.captured c))
 (defn context [(c (ptr Compiling))] (-> (ptr Context)) (elem (field c contexts) (.current c)))
 (defn function [(c (ptr Compiling))] (-> (ptr ir/Function)) (field (context c) f))
 
 (defn place! [(c (ptr Compiling))] (-> i64) (ir/place! (function c)))
-(defn constant! [(c (ptr Compiling)) (word i64)] (-> i64) (let [to (place! c)] (ir/constant! (function c) to word) to))
+(defn constant! [(c (ptr Compiling)) (word i64)] (-> i64) (let [to (place! c)] (ir/constant! (function c) to word) (made! c) to))
 (defn nil! [(c (ptr Compiling))] (-> i64) (constant! c (.nil (.operations c))))
 (defn truth! [(c (ptr Compiling)) (t bool)] (-> i64) (constant! c (if t (.yes (.operations c)) (.no (.operations c)))))
 ;;; Operation `operation` of `args`: a place for each operand, or the word itself where it is fixed.
 (defn operate! [(c (ptr Compiling)) (operation i64) (args (ArrayList i64))] (-> i64)
-  (let [to (place! c)] (ir/operate! (function c) to operation args) to))
+  (let [to (place! c)] (ir/operate! (function c) to operation args) (made! c) to))
 (defn args [(xs (slice i64))] (-> (ArrayList i64))
   (let [(mut out) (ArrayList::new [i64] (malloc-allocator))] (for [x xs] (push! (mut out) x)) out))
 (defn copy! [(c (ptr Compiling)) (from i64)] (-> i64) (let [to (place! c)] (ir/move! (function c) to from) to))
@@ -119,8 +137,12 @@
 
 ;;; ---- variables -----------------------------------------------------------------------------------------------
 ;;; A new variable in the scope there is, where its value is put next (`define!`).
-(defn declare! [(c (ptr Compiling)) (name String)] (-> i64)
+;;; `n` is where it is declared, of which the bytecode's limit is said.
+(defn declare! [(c (ptr Compiling)) (n Node) (name String)] (-> i64)
   (let [k (.declared c) x (context c) cell (and (not (.first c)) (< k (len (.captured c))) (get (.captured c) k))]
+    ; As many as there are, with the word the function is entered with (or its slot).
+    (when (and (bytecode? c) (>= (- (+ 1 (len (.vars x))) (if (>= (.slot x) 0) 1 0)) (.locals (load (.format c)))))
+      (refuse! c n (.locals-said (load (.format c)))))
     (set! (.declared c) (+ k 1))
     (when (.first c) (push! (field c captured) false))
     (push! (field x vars) (Var :name name :place (place! c) :depth (.depth x) :cell cell :declared k :set false))
@@ -157,22 +179,24 @@
 (const LOCAL 0)
 (const CAPTURED 1)
 (const NOWHERE 2)
-(defn find-in [(c (ptr Compiling)) (at i64) (name String)] (-> Found)
+(defn find-in [(c (ptr Compiling)) (n Node) (at i64) (name String)] (-> Found)
   (let [x (get (.contexts c) at) (mut found) (Found :how NOWHERE :index -1)]
     (for [i (range 0 (len (.vars x)))] (when (= (.name (get (.vars x) i)) name) (set! found (Found :how LOCAL :index i))))
     (when (= (.how found) NOWHERE)
       (for [i (range 0 (len (.captures x)))] (when (= (.name (get (.captures x) i)) name) (set! found (Found :how CAPTURED :index i)))))
     (when (and (= (.how found) NOWHERE) (>= (.outer x) 0))
-      (let [outer (find-in c (.outer x) name)]
+      (let [outer (find-in c n (.outer x) name)]
         (when (!= (.how outer) NOWHERE)
           ; Captured here, from the function around this one, which keeps it in a cell from now on.
           (when (= (.how outer) LOCAL)
             (let [v (get (.vars (get (.contexts c) (.outer x))) (.index outer))]
               (set! (field c captured) (.declared v) true)))
+          (when (and (bytecode? c) (>= (len (.captures x)) (.captures (load (.format c)))))
+            (refuse! c n (.captures-said (load (.format c)))))
           (push! (field (elem (field c contexts) at) captures) (Capture :name name :local (= (.how outer) LOCAL) :index (.index outer)))
           (set! found (Found :how CAPTURED :index (- (len (.captures (get (.contexts c) at))) 1))))))
     found))
-(defn find [(c (ptr Compiling)) (name String)] (-> Found) (find-in c (.current c) name))
+(defn find [(c (ptr Compiling)) (n Node) (name String)] (-> Found) (find-in c n (.current c) name))
 (defn found? [(f Found)] (-> bool) (!= (.how f) NOWHERE))
 
 ;;; The cell a captured variable is in.
@@ -224,7 +248,13 @@
 (defn here [(c (ptr Compiling))] (-> i64) (ir/here (load (function c))))
 (defn branch! [(c (ptr Compiling)) (on i64)] (-> i64) (ir/branch! (function c) on))
 (defn jump! [(c (ptr Compiling))] (-> i64) (ir/jump! (function c)))
-(defn to! [(c (ptr Compiling)) (at i64) (target i64)] (-> void) (ir/to! (function c) at target))
+;;; A jump from `at` to `target`, within the bytecode's room for its distance.
+(defn to! [(c (ptr Compiling)) (at i64) (target i64)] (-> void)
+  (ir/to! (function c) at target)
+  (when (bytecode? c)
+    (let [f (load (.format c)) g (load (function c))
+          d (if (> target at) (bytecode/between f g (+ at 1) target) (bytecode/between f g target (+ at 1)))]
+      (when (>= d (bytecode/room (.jump f))) (refuse! c (node c) (if (> target at) (.ahead-said f) (.back-said f)))))))
 (defn return! [(c (ptr Compiling)) (value i64)] (-> void) (ir/return! (function c) value))
 
 (defn loop! [(c (ptr Compiling))] (-> void)
@@ -247,15 +277,15 @@
   (let [a (malloc-allocator) outer (.current c)]
     (push! (field c contexts) (Context :f (ir/function name (+ 2 (len params))) :kind kind :outer outer :vars (ArrayList::new [Var] a)
                                        :depth (if (= kind "script") 0 1) :captures (ArrayList::new [Capture] a)
-                                       :within (ArrayList::new [Within] a) :loops (ArrayList::new [Loop] a) :given 2))
+                                       :within (ArrayList::new [Within] a) :loops (ArrayList::new [Loop] a) :given 2 :constants 0 :slot -1))
     (set! (.current c) (- (len (.contexts c)) 1))
     (set! (.named (function c)) named)
     (let [x (context c)]
       ; What it is given is where it is given, unless a closure captures it.
       ; Its parameters are declared as its meaning says (`parameter`).
-      (when (!= slot "") (given! c slot 1)))))
-(defn given! [(c (ptr Compiling)) (name String) (at i64)] (-> void)
-  (let [var (declare! c name)] (define! c var at)))
+      (when (!= slot "") (given! c (node c) slot 1) (set! (.slot (context c)) 0)))))
+(defn given! [(c (ptr Compiling)) (n Node) (name String) (at i64)] (-> void)
+  (let [var (declare! c n name)] (define! c var at)))
 
 ;;; The function made, and where the one around it goes on.
 (defn end! [(c (ptr Compiling))] (-> ir/Function)
@@ -280,9 +310,12 @@
 (defn current [(c (ptr Compiling))] (-> i64) (.current c))
 
 ;;; ---- refusals -----------------------------------------------------------------------------------------------------
+;;; Said of the last token of node `at`, as it is where what is wrong is found.
 (defn refuse! [(c (ptr Compiling)) (at Node) (message String)] (-> void)
   (when (and (not (.first c)) (not (.quiet c)))
-    (push! (field c refusals) (Refusal :line (line at) :at (text at) :message message :position (.lo (.span (get (.nodes (.tree (.source at))) (.id at))))))
+    (let [s (.source at) span (.span (get (.nodes (.tree s)) (.id at)))
+          last (parse/last-token (.grammar s) (.recovery s) (.text s) (.lo span) (.hi span))]
+      (push! (field c refusals) (Refusal :line (line-at s (.at last)) :at (.text last) :message message :position (.at last))))
     ; Nothing else is said until what the language says it is said once in is done (`once in`).
     (set! (.quiet c) true)))
 (defn said! [(c (ptr Compiling)) (n Node)] (-> void)

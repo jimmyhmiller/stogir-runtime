@@ -46,7 +46,7 @@
   (let [a (expansion-allocator) (mut files) (list [Node]) (mut out) (StringBuilder::new a)]
     (gather! path text (notation) (mut files))
     (let [(mut m) (model/of-files files)]
-      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"stogir-runtime.engine.program\" :as program)\n(import \"stogir-runtime.engine.symbols\" :as symbols)\n(import \"stogir-runtime.engine.meaning\" :as meaning)\n(import \"stogir-runtime.engine.frames\" :as frames)\n(import \"coil.cc\" :as cc)\n(import \"coil.arraylist\" :use [ArrayList])\n(import \"coil.alloc\" :use [malloc-allocator])\n(import \"coil.string\" :use [format StringBuilder])\n")
+      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"stogir-runtime.engine.program\" :as program)\n(import \"stogir-runtime.engine.symbols\" :as symbols)\n(import \"stogir-runtime.engine.meaning\" :as meaning)\n(import \"stogir-runtime.engine.frames\" :as frames)\n(import \"stogir-runtime.engine.bytecode\" :as bytecode)\n(import \"coil.var\" :use [var-static])\n(import \"coil.cc\" :as cc)\n(import \"coil.arraylist\" :use [ArrayList])\n(import \"coil.alloc\" :use [malloc-allocator box!])\n(import \"coil.string\" :use [format StringBuilder])\n")
       (kinds! (mut out) m)
       (for [f (.functions m)] (when (not (.given f)) (push-str! (mut out) (run/function-text (mut m) f))))
       (when (>= (model/function-named m "symbol") 0)
@@ -73,6 +73,24 @@
     (when (= within "") (tree/fail item "nothing says how the grammar recovers from an error (recover RULE after RULE)"))
     (when (= token "") (tree/fail item "nothing says what an error is at (tokens RULE)"))
     (format a "\"{}\" \"{}\" \"{}\"" within skip token)))
+;;; The language's bytecode (`bytecode`), if it has one, as the engine has it (engine/bytecode.coil).
+(defn bytecode-text [(m model/Model) (files (ArrayList Node))] (-> String)
+  (let [a (expansion-allocator) (mut out) "(defn bytecode-said? [] (-> bool) false)\n(defn meaning-format [] (-> (ptr bytecode/Format)) (meaning/no-format))\n"]
+    (for [f files]
+      (for [b (tree/children f)]
+        (when (tree/tag? b "bytecode")
+          (let [(mut immediates) (StringBuilder::new a)]
+            (for [n (tree/children (tree/child b 4))]
+              (let [k (model/constant-named m (tree/text n))]
+                (when (< k 0) (tree/fail n "the value has no constant of this name"))
+                (format! (mut immediates) " {}" (run/constant-code k))))
+            (set! out (format a "(defn bytecode-said? [] (-> bool) true)\n(defstruct The-format [(made bool) (format bytecode/Format)])\n(def the-format (var-static The-format (zeroed The-format)))\n(defn meaning-format [] (-> (ptr bytecode/Format))\n  (let [f (field the-format cell)]\n  (when (not (.made f))\n    (set! (.made f) true)\n    (set! (.format f) (bytecode/Format :place {} :constant {} :jump {} :whole {} :immediates (bytecode/words [{}]) :constants-said \"{}\" :back-said \"{}\" :ahead-said \"{}\" :locals {} :locals-said \"{}\" :captures {} :captures-said \"{}\" :language (language))))\n  (field f format)))\n"
+                              (tree/text (tree/child (tree/child b 0) 0)) (tree/text (tree/child (tree/child b 1) 0)) (tree/text (tree/child (tree/child b 2) 0)) (tree/text (tree/child (tree/child b 3) 0))
+                              (finish! (mut immediates))
+                              (tree/raw (tree/child (tree/child b 1) 1)) (tree/raw (tree/child (tree/child b 2) 1)) (tree/raw (tree/child (tree/child b 2) 2))
+                              (tree/text (tree/child (tree/child b 5) 0)) (tree/raw (tree/child (tree/child b 5) 1))
+                              (tree/text (tree/child (tree/child b 6) 0)) (tree/raw (tree/child (tree/child b 6) 1))))))))
+    out))
 ;;; How many functions a program may be in at once (`limit`), if the language says.
 (defn limit-text [(files (ArrayList Node))] (-> String)
   (let [a (expansion-allocator) (mut out) ""]
@@ -158,8 +176,9 @@
     (push-str! (mut out) "(defn meaning-operations [] (-> meaning/Operations)\n  (meaning/Operations :closure operation-Closure :capture operation-Capture :cell operation-Cell :captured operation-Captured :get-cell operation-GetCell :set-cell operation-SetCell :yes YES :no NO :nil meaning-nil))\n")
     (push-str! (mut out) (meanings/meanings-text m path from))
     (push-str! (mut out) (errors-text files item))
-    (push-str! (mut out) "(defn meaning-pass [(source (ptr meaning/Source)) (captured (ArrayList bool)) (first bool)] (-> (ptr meaning/Compiling))\n  (let [c (meaning/compiling (meaning-operations) captured first)]\n    (meaning/begin! c \"script\" 0 \"script\" \"\" (meaning/no-names))\n    (mean c (meaning/root source))\n    c))\n")
-    (format! (mut out) "(defn run-program [(path String) (text String)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds))\n  (program/start! (language))\n{}  (fail/failing! (fnptr-of trace) RUNTIME-STATUS)\n  (let [source (meaning/parse GRAMMAR (meaning-through) (meaning-once) {} path text)]\n    (when (meaning/broken? source) (say! (meaning/syntax-said source)))\n    (let [one (meaning-pass source (meaning/no-captured) true) two (meaning-pass source (meaning/captured-of one) false)]\n      (when (meaning/refused? two) (say! (meaning/refused-said source two)))\n      (meaning/run! two))))\n" (limit-text files) (recovery-text files item))
+    (push-str! (mut out) (bytecode-text m files))
+    (push-str! (mut out) "(defn meaning-pass [(source (ptr meaning/Source)) (captured (ArrayList bool)) (first bool)] (-> (ptr meaning/Compiling))\n  (let [c (meaning/compiling (meaning-operations) (meaning-format) captured first)]\n    (meaning/begin! c \"script\" 0 \"script\" \"\" (meaning/no-names))\n    (mean c (meaning/root source))\n    c))\n")
+    (format! (mut out) "(defn run-program [(path String) (text String) (way i64)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds))\n  (program/start! (language))\n  (when (bytecode-said?) (program/bytecode! (load (meaning-format)) way))\n{}  (fail/failing! (fnptr-of trace) RUNTIME-STATUS)\n  (let [source (meaning/parse GRAMMAR (meaning-through) (meaning-once) {} path text)]\n    (when (meaning/broken? source) (say! (meaning/syntax-said source)))\n    (let [one (meaning-pass source (meaning/no-captured) true) two (meaning-pass source (meaning/captured-of one) false)]\n      (when (meaning/refused? two) (say! (meaning/refused-said source two)))\n      (meaning/run! two))))\n" (limit-text files) (recovery-text files item))
     (finish! (mut out))))
 (defn escaped [(text String)] (-> String)
   (let [(mut out) (StringBuilder::new (expansion-allocator))]

@@ -17,12 +17,24 @@
 (import "coil.arraylist" :use [ArrayList])
 (import "stogir-runtime.engine.frames" :as frames)
 (import "stogir-runtime.engine.fail" :as fail)
+(import "stogir-runtime.engine.bytecode" :as bytecode)
+(import "stogir-runtime.engine.interpret" :as interpret)
 
-;;; A function of the program, and its code once it has been entered.
-(defstruct Compiled [(function ir/Function) (made bool) (first compile/Made)])
+;;; A function of the program; its bytecode and its code once they are made; and how many times it
+;;; has been entered.
+(defstruct Compiled [(function ir/Function) (made bool) (first compile/Made) (encoded bool) (chunk bytecode/Chunk) (entries i64)])
+
+;;; How functions are run: as bytecode until they are entered COMPILE times, and then as compiled
+;;; code (TIERS); as bytecode alone (BYTECODE); or compiled from the first (COMPILED), as where the
+;;; language has no bytecode.
+(const TIERS 0)
+(const BYTECODE 1)
+(const COMPILED 2)
+(const COMPILE 2)
 
 ;;; `depth`: how many functions are entered and not returned from; at most `limit`, unless that is 0.
-(defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64)) (depth i64) (limit i64) (beyond heap/Bytes)])
+(defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64)) (depth i64) (limit i64) (beyond heap/Bytes)
+                    (way i64) (format (ptr bytecode/Format))])
 (def the-program (var-static Program (zeroed Program)))
 (defn program [] (-> (ptr Program)) (field the-program cell))
 (const WORDS 512)
@@ -31,7 +43,13 @@
   (let [p (program)]
     (set! (.compiler p) (compile/compiler l))
     (set! (.words p) (p/cast (ptr i64) (heap/memory! (* 8 WORDS))))
+    (set! (.way p) COMPILED)
     (set! (.started p) true)))
+;;; Functions are run as the language's bytecode says, `way`.
+(defn bytecode! [(f bytecode/Format) (way i64)] (-> void)
+  (let [p (program) a (malloc-allocator)]
+    (set! (.format p) (box! a bytecode/Format f))
+    (set! (.way p) way)))
 ;;; At most `calls` functions are entered at once; one more fails with `message`.
 (defn limit! [(calls i64) (message heap/Bytes)] (-> void)
   (let [p (program)] (set! (.limit p) calls) (set! (.beyond p) message)))
@@ -39,7 +57,7 @@
 ;;; The word that is `f` to a language.
 (defn code! [(f ir/Function)] (-> i64)
   (ir/check f)
-  (p/cast i64 (box! (malloc-allocator) Compiled (Compiled :function f :made false :first (zeroed compile/Made)))))
+  (p/cast i64 (box! (malloc-allocator) Compiled (Compiled :function f :made false :first (zeroed compile/Made) :encoded false :chunk (zeroed bytecode/Chunk) :entries 0))))
 (defn code-of [(word i64)] (-> (ptr Compiled))
   (when (= word 0) (panic "no code is entered"))
   (p/cast (ptr Compiled) word))
@@ -53,24 +71,49 @@
     (when (and (> (.limit p) 0) (>= (.depth p) (.limit p))) (fail/stop! (.beyond p)))
     (for [i (range 0 (len first))] (store! (p/index (.words p) i) (get first i)))
     (for [i (range 0 (.count rest))] (store! (p/index (.words p) (+ (len first) i)) (heap/word-at rest i)))
-    (when (not (.made c))
-      (set! (.first c) (compile/compile! (field p compiler) (.function c) compile/FIRST))
-      (frames/made! (field (field c first) code) word (.sites (.first c)))
-      (set! (.made c) true))
+    (set! (.entries c) (+ (.entries c) 1))
     (set! (.depth p) (+ (.depth p) 1))
-    (let [was (frames/entering!) r (compile/run (.first c) (.words p))]
-      (frames/entered! was)
+    (let [r (if (compiled? p c) (compiled! p c word) (interpreted! p c word))]
       (set! (.depth p) (- (.depth p) 1))
       r)))
+(defn compiled? [(p (ptr Program)) (c (ptr Compiled))] (-> bool)
+  (cond (= (.way p) COMPILED) true
+        (= (.way p) BYTECODE) false
+        :else (or (.made c) (> (.entries c) COMPILE))))
+(defn compiled! [(p (ptr Program)) (c (ptr Compiled)) (word i64)] (-> i64)
+  (when (not (.made c))
+    (set! (.first c) (compile/compile! (field p compiler) (.function c) compile/FIRST))
+    (frames/made! (field (field c first) code) word (.sites (.first c)))
+    (set! (.made c) true))
+  (frames/activate! word true)
+  (let [was (frames/entering!) r (compile/run (.first c) (.words p))]
+    (frames/entered! was)
+    (frames/deactivate!)
+    r))
+(defn interpreted! [(p (ptr Program)) (c (ptr Compiled)) (word i64)] (-> i64)
+  (when (not (.encoded c))
+    (set! (.chunk c) (bytecode/encode (load (.format p)) (.function c)))
+    (set! (.encoded c) true))
+  (let [activation (frames/activate! word false) r (interpret/run (.format p) (field c chunk) (.words p) activation)]
+    (frames/deactivate!)
+    r))
 
 ;;; Where the program is, from the innermost function out: each function's word, and the line of
 ;;; the program it is at.
 (defstruct Where [(function i64) (line i64)])
 (defn where [] (-> (ArrayList Where))
-  (let [(mut out) (ArrayList::new [Where] (malloc-allocator))]
-    (for [f (frames/all)]
-      (let [c (code-of (.function f))]
-        (push! (mut out) (Where :function (.function f) :line (.line (get (.code (.function c)) (.instruction f)))))))
+  (let [(mut out) (ArrayList::new [Where] (malloc-allocator)) compiled (frames/all) all (frames/activations) (mut k) 0]
+    ; The activations, innermost first: those of compiled code are its frames, in the same order.
+    (for [i (range 0 (len all))]
+      (let [x (get all (- (len all) 1 i)) c (code-of (.function x))]
+        (if (.compiled x)
+            (do (when (>= k (len compiled)) (panic "a function runs as compiled code, and there is no frame of it"))
+                (let [f (get compiled k)]
+                  (when (!= (.function f) (.function x)) (panic "the frames of compiled code are not those of its functions"))
+                  (push! (mut out) (Where :function (.function x) :line (.line (get (.code (.function c)) (.instruction f))))))
+                (set! k (+ k 1)))
+            (push! (mut out) (Where :function (.function x) :line (get (.lines (.chunk c)) (.at x)))))))
+    (when (!= k (len compiled)) (panic "there are frames of compiled code that are of no function entered"))
     out))
 ;;; The word of a function's name to the language, or 0 where it has none.
 (defn named [(word i64)] (-> i64) (.named (.function (code-of word))))

@@ -1,0 +1,13 @@
+# Lox's functions as bytecode, the lowest tier: in operands as wide as clox's, so that what does not
+# fit is what clox says does not.
+bytecode {
+  place 2
+  constant 1 "Too many constants in one chunk."
+  jump 2 "Loop body too large." "Too much code to jump over."
+  whole 2
+  # As clox has instructions of their own for them.
+  immediate True, False, Nil
+  # With the word a function is entered with, as clox's first slot.
+  locals 256 "Too many local variables in function."
+  captures 256 "Too many closure variables in function."
+}

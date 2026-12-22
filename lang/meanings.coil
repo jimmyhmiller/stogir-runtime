@@ -72,6 +72,14 @@
     (if (tree/tag? inner "string")
         (quoted (tree/raw inner))
         (text-of! (mut g) inner))))
+;;; The node of the program a name is (`Variable1`): the part, or where the meaning is, for one quoted.
+(defn name-node! [(g (mut Gen)) (n Node)] (-> String)
+  (let [inner (tree/child n 0)]
+    (if (tree/tag? inner "string")
+        "(meaning/node c)"
+        (match (part-named g (tree/text inner))
+          (Some [p] (if (or (.all p) (!= (.code p) "")) "(meaning/node c)" (format (expansion-allocator) "(meaning/one-of b {})" (.index p))))
+          (None [] (tree/fail inner "no part of the node is called this"))))))
 (defn text-of! [(g (mut Gen)) (n Node)] (-> String)
   (let [name (tree/text n)]
     (match (part-named g name)
@@ -200,8 +208,8 @@
         ; Declared before its value is made: with `=` it has none until then (unset), with `then` it is
         ; taken to have it, so that what is made can name it.
         scoped (if (tree/tag? (tree/child n 1) "after")
-                   (format a "(let [{} (meaning/declare! c {}) {} (meaning/given {})] (meaning/define! c {} {}) -1)" var name v value var v)
-                   (format a "(let [{} (meaning/declare! c {}) {} (do (meaning/ready! c {}) (meaning/given {}))] (meaning/define! c {} {}) -1)" var name v var value var v))
+                   (format a "(let [{} (meaning/declare! c {} {}) {} (meaning/given {})] (meaning/define! c {} {}) -1)" var (name-node! (mut g) (tree/child n 0)) name v value var v)
+                   (format a "(let [{} (meaning/declare! c {} {}) {} (do (meaning/ready! c {}) (meaning/given {}))] (meaning/define! c {} {}) -1)" var (name-node! (mut g) (tree/child n 0)) name v var value var v))
         otherwise (if (= (tree/count-of n) 4)
                       (format a "(do {} -1)" (expr! (mut g) (tree/child n 3)))
                       (format a "(meaning/unscoped c {})" name))]
@@ -210,7 +218,7 @@
 (defn variable! [(g (mut Gen)) (n Node)] (-> String)
   (let [a (expansion-allocator) f (fresh! (mut g) "found") name (name-text! (mut g) (tree/child n 0))
         otherwise (if (= (tree/count-of n) 2) (expr! (mut g) (tree/child n 1)) (format a "(meaning/unfound c {})" name))]
-    (format a "(let [{} (meaning/find c {})] (if (meaning/found? {}) (meaning/read! c {}) {}))" f name f f otherwise)))
+    (format a "(let [{} (meaning/find c {} {})] (if (meaning/found? {}) (meaning/read! c {}) {}))" f (name-node! (mut g) (tree/child n 0)) name f f otherwise)))
 ;;; `variable n = v else …`: v is done once, before it is known where n is; in what is done
 ;;; otherwise, v is what it gave.
 (defn assigned! [(g (mut Gen)) (n Node)] (-> String)
@@ -223,7 +231,7 @@
                             (let [x (expr! (mut g) (tree/child n 2))] (pop! (mut (.parts g))) x))
                           (tree/fail given "what is assigned is done once, so it is to be a part here, or no else"))
                       (format a "(meaning/unfound c {})" name))]
-    (format a "(let [{} (meaning/given {}) {} (meaning/find c {})] (if (meaning/found? {}) (do (meaning/write! c {} {}) {}) {}))" v value f name f f v v otherwise)))
+    (format a "(let [{} (meaning/given {}) {} (meaning/find c {} {})] (if (meaning/found? {}) (do (meaning/write! c {} {}) {}) {}))" v value f (name-node! (mut g) (tree/child n 0)) name f f v v otherwise)))
 
 ;;; `closure f of n as kind with "slot"`: the function that node f is, made where it is, and a
 ;;; closure of it here. What f means is its body.

@@ -33,7 +33,7 @@ Factor     = @binary(Unary (@op('*' | '/') Unary)*);
 Unary      = @not('!' Unary) | @negate('-' Unary) | Call;
 Call       = @chain(Primary (@args('(' (!')' Expression (',' Expression)*)? ArgsClose) | @get('.' PropertyName))*);
 Primary = @number([0-9]+ ("." [0-9]+)?) Space
-           | ["] @string([^"]*) StringCloses Space
+           | @quoted(["] @string([^"]*) StringCloses) Space
            | @true('true') | @false('false') | @nil('nil') | @this('this')
            | @superget(@keyword('super') SuperDot SuperName2)
            | '(' Expression GroupCloses | Name

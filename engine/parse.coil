@@ -189,3 +189,21 @@
         (when (= (len (.errors s)) 0) (panic "the grammar refuses the program at {} without an error that it says" (.pos s))))
       (set! (mut (.nodes s)) 0 (Node :tag "" :span (Span :lo 0 :hi (len input)) :end (len (.nodes s)) :kind peg/CAPTURE))
       (Parsed :tree (Tree :nodes (.nodes s)) :errors (.errors s)))))
+
+;;; The last token from `lo` to `hi`, and where it begins, as what an error there is said to be at.
+(defstruct Last [(at i64) (text String)])
+(defn last-token [(g peg/Grammar) (r Recovery) (input String) (lo i64) (hi i64)] (-> Last)
+  (let [a (malloc-allocator)
+        (mut s) (State :g g :input input :pos lo :nodes (ArrayList::new [Node] a) :recovery r :testing 1 :spacing 0 :last lo
+                       :quiet false :errors (ArrayList::new [Error] a) :quiet-at (ArrayList::new [i64] a) :depth 0)
+        (mut found) (Last :at lo :text (sub input lo hi)) (mut going) true]
+    (while going
+      (when (>= (.space g) 0) (run! (.body (get (.rules g) (.space g))) (mut s)))
+      (if (>= (.pos s) hi)
+          (set! going false)
+          (let [start (.pos s)]
+            (if (run! (.body (get (.rules g) (.token r))) (mut s))
+                (set! found (Last :at start :text (sub input start (.pos s))))
+                (set! (.pos s) (+ start 1))))))
+    (free! (mut (.nodes s)))
+    found))

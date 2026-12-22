@@ -14,7 +14,11 @@
 
 ;;; A function's code, and for each of its mapped calls, which instruction of its IR it is of.
 (defstruct Known [(code (ptr code/Made)) (function i64) (sites (ArrayList i64))])
-(defstruct Frames [(started bool) (records (ArrayList u64)) (stack stack/Stack) (codes code/Codes) (known (ArrayList Known))])
+;;; A function entered and not yet returned from: its word, whether it runs as compiled code, and
+;;; where in its bytecode it is if it does not.
+(defstruct Activation [(function i64) (compiled bool) (at i64)])
+(defstruct Frames [(started bool) (records (ArrayList u64)) (stack stack/Stack) (codes code/Codes) (known (ArrayList Known))
+                   (activations (ArrayList Activation))])
 (def the-frames (var-static Frames (zeroed Frames)))
 (defn frames [] (-> (ptr Frames))
   (let [f (field the-frames cell)]
@@ -23,6 +27,7 @@
       (set! (.stack f) (stack/stack))
       (set! (.codes f) (code/codes))
       (set! (.known f) (ArrayList::new [Known] (malloc-allocator)))
+      (set! (.activations f) (ArrayList::new [Activation] (malloc-allocator)))
       (set! (.started f) true))
     f))
 
@@ -40,8 +45,21 @@
 
 (defn from! [(record u64)] (-> void) (push! (field (frames) records) record))
 (defn back! [] (-> void) (pop! (field (frames) records)) (do))
-;;; The record of the runtime's innermost call from compiled code, or 0 where there is none.
+;;; The record of the runtime's innermost call, or 0 where there is none or it is not from compiled
+;;; code (the interpreter's calls of the runtime have none).
 (defn record [] (-> u64) (let [f (frames)] (if (= (len (.records f)) 0) (: 0 u64) (get (.records f) (- (len (.records f)) 1)))))
+;;; The record of the innermost call from compiled code, or 0 where there is none.
+(defn compiled-record [] (-> u64)
+  (let [f (frames) (mut r) (: 0 u64)]
+    (for [x (.records f)] (when (!= x (: 0 u64)) (set! r x)))
+    r))
+
+;;; ---- activations ------------------------------------------------------------------------------
+(defn activate! [(function i64) (compiled bool)] (-> i64)
+  (let [f (frames)] (push! (field f activations) (Activation :function function :compiled compiled :at 0)) (- (len (.activations f)) 1)))
+(defn deactivate! [] (-> void) (pop! (field (frames) activations)) (do))
+(defn at! [(activation i64) (at i64)] (-> void) (set! (.at (elem (field (frames) activations) activation)) at))
+(defn activations [] (-> (ArrayList Activation)) (.activations (frames)))
 
 ;;; Around compiled code that the runtime runs, while it has control from `record`.
 (defn entering! [] (-> bool)
@@ -52,7 +70,7 @@
 ;;; instruction of its IR it is in the middle of.
 (defstruct Frame [(function i64) (instruction i64)])
 (defn all [] (-> (ArrayList Frame))
-  (let [f (frames) (mut out) (ArrayList::new [Frame] (malloc-allocator)) r (record)]
+  (let [f (frames) (mut out) (ArrayList::new [Frame] (malloc-allocator)) r (compiled-record)]
     (when (!= r (: 0 u64))
       (let [(mut w) (stack/walk (field f codes) (field f stack) r)]
         (while (stack/next! (mut w))

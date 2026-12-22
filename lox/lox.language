@@ -1,6 +1,7 @@
 # Lox, as clox has it: its values and operations, its grammar, and what the grammar's nodes mean.
 language lox
 use "values.rt"
+use "bytecode.rt"
 use "basic.rt"
 use "objects.rt"
 use "calls.rt"

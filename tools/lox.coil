@@ -1,14 +1,22 @@
-;;; lox FILE: runs a Lox program, as the language's description (lox/) says.
+;;; lox [--bytecode | --compiled] FILE: runs a Lox program, as the language's description (lox/) says:
+;;; as bytecode, and as compiled code once a function is entered often (engine/program.coil); or as
+;;; bytecode alone, or compiled code alone.
 (module stogir-runtime.tools.lox)
 (import "coil.alloc" :use [malloc-allocator])
 (import "coil.fs" :as fs)
 (import "coil.string" :as str)
 (import "coil.result" :use [Ok Err])
 (import "lox" :as lox)
+(import "stogir-runtime.engine.program" :as program)
 
 (defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)
-  (when (!= argc 2) (panic "Usage: lox FILE"))
-  (let [path (str/from-cstr (load (index argv 1)))]
+  (when (or (< argc 2) (> argc 3)) (panic "Usage: lox [--bytecode | --compiled] FILE"))
+  (let [path (str/from-cstr (load (index argv (- (cast i64 argc) 1))))
+        way (if (= argc 3)
+                (let [flag (str/from-cstr (load (index argv 1)))]
+                  (cond (= flag "--bytecode") program/BYTECODE (= flag "--compiled") program/COMPILED
+                        :else (panic "Usage: lox [--bytecode | --compiled] FILE")))
+                program/TIERS)]
     (match (fs/read-text (malloc-allocator) path)
-      (Ok [text] (lox/run-program path text))
+      (Ok [text] (lox/run-program path text way))
       (Err [_] (do (println "Could not open file \"{}\"." path) 74)))))

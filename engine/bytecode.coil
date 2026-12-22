@@ -1,0 +1,142 @@
+;;; A function of the IR (engine/ir.coil) as bytecode, in the format a language says (`bytecode`):
+;;; how many bytes each kind of operand takes, and which words are in the instruction itself. What
+;;; does not fit is what the language says of it, as the function is made (engine/meaning.coil).
+;;;
+;;; An instruction is its opcode, a byte, and then its operands, little end first:
+;;;   CONSTANT   to, and the word's index in the immediates (IMMEDIATE) or in the function's constants
+;;;   MOVE       to, from
+;;;   BRANCH     on, distance          ahead (BRANCH-AHEAD) or back, from the end of the instruction
+;;;   JUMP       distance              ahead or back
+;;;   RETURN     what
+;;;   OPERATION  to, the count of the operands where the operation takes any number at the end, and
+;;;              the operands: a place, or where it is fixed, a constant, or a whole number itself.
+;;; Each operation of the language is an instruction of its own, from OPERATIONS.
+(module stogir-runtime.engine.bytecode)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "stogir-runtime.engine.ir" :as ir)
+(import "stogir-runtime.engine.language" :as language :use [Language])
+
+(const IMMEDIATE 0)
+(const CONSTANT 1)
+(const MOVE 2)
+(const BRANCH-AHEAD 3)
+(const BRANCH-BACK 4)
+(const JUMP-AHEAD 5)
+(const JUMP-BACK 6)
+(const RETURN 7)
+(const OPERATIONS 8)
+
+;;; What a language says of its bytecode: the bytes of a place, of a constant's index, of a jump's
+;;; distance and of a whole number; the words that are in the instruction itself; and what a
+;;; function says that has more than it can of each, or of its variables and those it captures.
+(defstruct Format
+  [(place i64) (constant i64) (jump i64) (whole i64) (immediates (ArrayList i64))
+   (constants-said String) (back-said String) (ahead-said String)
+   (locals i64) (locals-said String) (captures i64) (captures-said String)
+   (language Language)])
+
+;;; The words given, as a list.
+(defn words [(xs (slice i64))] (-> (ArrayList i64))
+  (let [(mut out) (ArrayList::new [i64] (malloc-allocator))] (for [x xs] (push! (mut out) x)) out))
+;;; How many there can be of what takes `bytes`.
+(defn room [(bytes i64)] (-> i64) (<< 1 (* 8 bytes)))
+(defn immediate [(f Format) (word i64)] (-> i64)
+  (let [(mut at) -1]
+    (for [i (range 0 (len (.immediates f)))] (when (= (get (.immediates f) i) word) (set! at i)))
+    at))
+
+;;; ---- sizes ----------------------------------------------------------------------------------------
+(defn size [(f Format) (i ir/Instruction)] (-> i64)
+  (let [o (.op i)]
+    (cond (= o ir/CONSTANT) (+ 1 (.place f) (if (>= (immediate f (.word i)) 0) 1 (.constant f)))
+          (= o ir/MOVE) (+ 1 (* 2 (.place f)))
+          (= o ir/BRANCH) (+ 1 (.place f) (.jump f))
+          (= o ir/JUMP) (+ 1 (.jump f))
+          (= o ir/RETURN) (+ 1 (.place f))
+          (= o ir/OPERATE)
+            (let [l (.language f) whole (.whole l) fixed (.fixed l) rest (.rest l) (mut n) (+ 1 (.place f))]
+              (when (rest (.a i)) (set! n (+ n 1)))
+              (for [k (range 0 (len (.args i)))]
+                (set! n (+ n (cond (and (fixed (.a i) k) (whole (.a i) k)) (.whole f)
+                                   (fixed (.a i) k) (.constant f)
+                                   :else (.place f)))))
+              n)
+          :else (panic "no instruction {} of the IR" o))))
+;;; How many of the function's constants it takes.
+(defn constants [(f Format) (i ir/Instruction)] (-> i64)
+  (cond (= (.op i) ir/CONSTANT) (if (>= (immediate f (.word i)) 0) 0 1)
+        (= (.op i) ir/OPERATE)
+          (let [l (.language f) whole (.whole l) fixed (.fixed l) (mut n) 0]
+            (for [k (range 0 (len (.args i)))] (when (and (fixed (.a i) k) (not (whole (.a i) k))) (set! n (+ n 1))))
+            n)
+        :else 0))
+;;; The bytes from the start of instruction `from` to that of `to`, of function `g`.
+(defn between [(f Format) (g ir/Function) (from i64) (to i64)] (-> i64)
+  (let [(mut n) 0] (for [k (range from to)] (set! n (+ n (size f (get (.code g) k))))) n))
+
+;;; ---- a function as bytecode ---------------------------------------------------------------------------
+;;; Its bytes; its constants; for each byte, the line of the program it is of and the site of the
+;;; operation that begins there (none elsewhere); and what is in each place, how many it is given.
+(defstruct Chunk [(code (ArrayList u8)) (constants (ArrayList i64)) (lines (ArrayList i64)) (sites (ArrayList (ptr i64)))
+                  (places i64) (params i64)])
+
+(defn put! [(c (mut Chunk)) (bytes i64) (x i64) (line i64) (site (ptr i64))] (-> void)
+  (for [k (range 0 bytes)]
+    (push! (mut (.code c)) (cast u8 (& (>> x (* 8 k)) 255)))
+    (push! (mut (.lines c)) line)
+    (push! (mut (.sites c)) site)))
+(defn fits! [(x i64) (bytes i64) (what String)] (-> i64)
+  (when (or (< x 0) (>= x (room bytes))) (panic "{} is {}, more than the bytecode has room for: what makes the function says so first" what x))
+  x)
+
+(defn place! [(c (mut Chunk)) (f Format) (p i64) (line i64)] (-> void)
+  (put! (mut c) (.place f) (fits! p (.place f) "a place") line (none)))
+(defn none [] (-> (ptr i64)) (.site (ir/instruction 0 0 0 0)))
+;;; A jump from the end of an instruction, at `end`, to `target`: ahead or back, and how far.
+(defn ahead? [(end i64) (target i64)] (-> bool) (>= target end))
+(defn distance [(end i64) (target i64)] (-> i64) (if (>= target end) (- target end) (- end target)))
+(defn constant! [(c (mut Chunk)) (f Format) (word i64) (line i64)] (-> void)
+  (put! (mut c) (.constant f) (fits! (len (.constants c)) (.constant f) "a constant's index") line (none))
+  (push! (mut (.constants c)) word))
+
+(defn encode [(f Format) (g ir/Function)] (-> Chunk)
+  (ir/check g)
+  (let [a (malloc-allocator) n (ir/here g) (mut starts) (ArrayList::new [i64] a)
+        (mut c) (Chunk :code (ArrayList::new [u8] a) :constants (ArrayList::new [i64] a) :lines (ArrayList::new [i64] a)
+                       :sites (ArrayList::new [(ptr i64)] a) :places (.places g) :params (.params g))]
+    (when (> (+ OPERATIONS (.operations (.language f))) 256) (panic "a language has more operations than an opcode has room for"))
+    (fits! (.places g) (+ (.place f) 1) "the count of a function's places")
+    (let [(mut at) 0] (for [k (range 0 n)] (push! (mut starts) at) (set! at (+ at (size f (get (.code g) k))))) (push! (mut starts) at))
+    (for [k (range 0 n)]
+      (let [i (get (.code g) k) line (.line i) end (get starts (+ k 1))]
+        (cond
+          (= (.op i) ir/CONSTANT)
+            (let [x (immediate f (.word i))]
+              (if (>= x 0)
+                  (do (put! (mut c) 1 IMMEDIATE line (none)) (place! (mut c) f (.to i) line) (put! (mut c) 1 x line (none)))
+                  (do (put! (mut c) 1 CONSTANT line (none)) (place! (mut c) f (.to i) line) (constant! (mut c) f (.word i) line))))
+          (= (.op i) ir/MOVE) (do (put! (mut c) 1 MOVE line (none)) (place! (mut c) f (.to i) line) (place! (mut c) f (.a i) line))
+          (= (.op i) ir/BRANCH)
+            (let [target (get starts (.b i))]
+              (put! (mut c) 1 (if (ahead? end target) BRANCH-AHEAD BRANCH-BACK) line (none))
+              (place! (mut c) f (.a i) line)
+              (put! (mut c) (.jump f) (fits! (distance end target) (.jump f) "a jump") line (none)))
+          (= (.op i) ir/JUMP)
+            (let [target (get starts (.a i))]
+              (put! (mut c) 1 (if (ahead? end target) JUMP-AHEAD JUMP-BACK) line (none))
+              (put! (mut c) (.jump f) (fits! (distance end target) (.jump f) "a jump") line (none)))
+          (= (.op i) ir/RETURN) (do (put! (mut c) 1 RETURN line (none)) (place! (mut c) f (.a i) line))
+          (= (.op i) ir/OPERATE)
+            (let [l (.language f) whole (.whole l) fixed (.fixed l) rest (.rest l)]
+              (put! (mut c) 1 (+ OPERATIONS (.a i)) line (.site i))
+              (place! (mut c) f (.to i) line)
+              (when (rest (.a i)) (put! (mut c) 1 (fits! (len (.args i)) 1 "the count of an operation's operands") line (none)))
+              (for [j (range 0 (len (.args i)))]
+                (let [x (get (.args i) j)]
+                  (cond (and (fixed (.a i) j) (whole (.a i) j)) (put! (mut c) (.whole f) (fits! x (.whole f) "a whole number") line (none))
+                        (fixed (.a i) j) (constant! (mut c) f x line)
+                        :else (place! (mut c) f x line)))))
+          :else (panic "no instruction {} of the IR" (.op i)))))
+    (when (!= (len (.code c)) (get starts n)) (panic "bytecode of {} bytes, where its sizes say {}" (len (.code c)) (get starts n)))
+    c))

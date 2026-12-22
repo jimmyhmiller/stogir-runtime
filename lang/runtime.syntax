@@ -6,7 +6,7 @@ word Word;
 comment Comment;
 
 File = Space @file(Item*) !.;
-Item "a declaration" = Language | Use | Grammar | Recover | Tokens | Errors | Limit
+Item "a declaration" = Language | Use | Grammar | Recover | Tokens | Errors | Limit | Bytecode
      | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives;
 
 # ---- the language as a whole ------------------------------------------------------
@@ -25,6 +25,13 @@ Tokens   = @tokens('tokens' Name);
 Errors   = @errors('errors' '{' @at('at' Template) @end('end' Template) @bare('bare' Template 'for' String (',' String)*)
                    @frame('frame' Template) @script('script' Template) @status('status' Number Number) '}');
 Limit    = @limit('limit' 'calls' Number 'error' Template);
+# The language's functions as bytecode (engine/bytecode.coil): how many bytes a place takes, an index
+# into a function's constants, a jump's distance, and a fixed whole number; which of the value's
+# constants are in the instruction itself; and what a function says that has more than there is room
+# for of constants, of distance back or ahead, of variables, or of variables it captures.
+Bytecode = @bytecode('bytecode' '{' @place('place' Number) @constant('constant' Number String) @jump('jump' Number String String)
+                     @whole('whole' Number) @immediate('immediate' Name (',' Name)*)
+                     @locals('locals' Number String) @captures('captures' Number String) '}');
 
 # ---- values and objects -------------------------------------------------------------
 Value   = @value('value' Name '=' Variant ('|' Variant)*);

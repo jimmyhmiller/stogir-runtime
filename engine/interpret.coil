@@ -1,0 +1,74 @@
+;;; Bytecode (engine/bytecode.coil) run: the lowest tier, as a language's bytecode says it is.
+;;;
+;;; Each function's places are words of one stack, above those of what called it, with room above
+;;; them for the operands of what it does. An operation is done by the runtime, which remembers at
+;;; its site what it found, as the first compiled code does it.
+(module stogir-runtime.engine.interpret)
+(import "coil.primitive" :as p)
+(import "coil.var" :use [var-static])
+(import "stogir-runtime.engine.heap" :as heap)
+(import "stogir-runtime.engine.bytecode" :as bytecode :use [Chunk Format])
+(import "stogir-runtime.engine.frames" :as frames)
+
+;;; As many words as all the places of all functions there are at once can take; and the room
+;;; above a function's places for an operation's operands (one byte counts them).
+(const WORDS 1048576)
+(const ROOM 256)
+(defstruct Stack [(words (ptr i64)) (top i64)])
+(def the-stack (var-static Stack (zeroed Stack)))
+(defn stack [] (-> (ptr Stack))
+  (let [s (field the-stack cell)]
+    (when (= (p/cast i64 (.words s)) 0) (set! (.words s) (p/cast (ptr i64) (heap/memory! (* 8 WORDS)))))
+    s))
+
+(defn byte [(c (ptr Chunk)) (at i64)] (-> i64) (cast i64 (get (.code c) at)))
+(defn read [(c (ptr Chunk)) (at i64) (bytes i64)] (-> i64)
+  (let [(mut x) 0] (for [k (range 0 bytes)] (set! x (| x (<< (byte c (+ at k)) (* 8 k))))) x))
+
+;;; What the function `c` is the bytecode of gives, entered with `words`; `activation` is where it
+;;; says where it is (engine/frames.coil).
+(defn run [(f (ptr Format)) (c (ptr Chunk)) (words (ptr i64)) (activation i64)] (-> i64)
+  (let [s (stack) base (.top s) places (.places c) at (p/index (.words s) base)
+        pw (.place f) cw (.constant f) jw (.jump f) ww (.whole f) l (.language f)
+        operate (.operate l) truth (.truth l) fixed (.fixed l) whole (.whole l) rest (.rest l) operands (.operands l)
+        (mut ip) 0 (mut result) heap/ABSENT]
+    (when (> (+ base places ROOM) WORDS) (panic "the bytecode's stack is full: {} words" WORDS))
+    (set! (.top s) (+ base places ROOM))
+    (for [k (range 0 places)] (store! (p/index at k) (if (< k (.params c)) (load (p/index words k)) heap/ABSENT)))
+    (block :run
+      (while true
+        (let [op (byte c ip)]
+          (cond
+            (= op bytecode/IMMEDIATE)
+              (do (store! (p/index at (read c (+ ip 1) pw)) (get (.immediates (load f)) (byte c (+ ip 1 pw))))
+                  (set! ip (+ ip 2 pw)))
+            (= op bytecode/CONSTANT)
+              (do (store! (p/index at (read c (+ ip 1) pw)) (get (.constants c) (read c (+ ip 1 pw) cw)))
+                  (set! ip (+ ip 1 pw cw)))
+            (= op bytecode/MOVE)
+              (do (store! (p/index at (read c (+ ip 1) pw)) (load (p/index at (read c (+ ip 1 pw) pw))))
+                  (set! ip (+ ip 1 pw pw)))
+            (or (= op bytecode/BRANCH-AHEAD) (= op bytecode/BRANCH-BACK))
+              (let [v (load (p/index at (read c (+ ip 1) pw))) d (read c (+ ip 1 pw) jw) end (+ ip 1 pw jw)]
+                (set! ip (if (truth v) end (if (= op bytecode/BRANCH-AHEAD) (+ end d) (- end d)))))
+            (= op bytecode/JUMP-AHEAD) (set! ip (+ ip 1 jw (read c (+ ip 1) jw)))
+            (= op bytecode/JUMP-BACK) (set! ip (- (+ ip 1 jw) (read c (+ ip 1) jw)))
+            (= op bytecode/RETURN)
+              (do (set! result (load (p/index at (read c (+ ip 1) pw))))
+                  (return-from :run 0))
+            :else
+              (let [o (- op bytecode/OPERATIONS) site (get (.sites c) ip) to (read c (+ ip 1) pw)
+                    (mut k) (+ ip 1 pw) n (if (rest o) (let [x (byte c k)] (set! k (+ k 1)) x) (operands o))
+                    x (p/index at places)]
+                (for [j (range 0 n)]
+                  (cond (and (fixed o j) (whole o j)) (do (store! (p/index x j) (read c k ww)) (set! k (+ k ww)))
+                        (fixed o j) (do (store! (p/index x j) (get (.constants c) (read c k cw))) (set! k (+ k cw)))
+                        :else (do (store! (p/index x j) (load (p/index at (read c k pw)))) (set! k (+ k pw)))))
+                (frames/at! activation ip)
+                ; Called as compiled code calls it, from no frame of compiled code.
+                (let [v (operate (: 0 u64) o site x n)]
+                  (store! (p/index at to) v))
+                (set! ip k)))))
+      0)
+    (set! (.top s) base)
+    result))
