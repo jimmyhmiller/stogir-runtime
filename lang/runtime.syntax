@@ -1,0 +1,93 @@
+# The notation a language is described in: what its values and objects are, what its
+# operations do. What the nodes of its grammar mean is said in another (meaning.syntax). See docs/language.md.
+syntax start File;
+space Space;
+word Word;
+comment Comment;
+
+File = Space @file(Item*) !.;
+Item "a declaration" = Language | Use | Grammar | Recover | Errors | Limit
+     | Value | Object | Pure | Fn | Op | Truth | Show | Native;
+
+# ---- the language as a whole ------------------------------------------------------
+Language = @language('language' Name);
+Use      = @use('use' String);
+Grammar  = @grammar('grammar' String);
+Recover  = @recover('recover' Name 'after' Name);
+Errors   = @errors('errors' '{' @syntax('syntax' Template) @bare('bare' String (',' String)*)
+                   @runtime('runtime' Template) @frame('frame' Template) @status(Status Status) '}');
+Status   = 'status' Number;
+Limit    = @limit('limit' 'calls' Number 'error' Template);
+
+# ---- values and objects -------------------------------------------------------------
+Value   = @value('value' Name '=' Variant ('|' Variant)*);
+Variant = @objects('object') | @boxed(Name ':' Type) | @constant(Name);
+Object  = @object('object' Name '{' (Field (',' Field)* ','?)? '}');
+Field   = @field(@settled('settled')? @changes('var')? Name ':' Type);
+Type    = @nothing('none') | @maybe(Plain '?') | Plain;
+Plain   = @many('[' Type ']') | @type(NameText) Space;
+
+# ---- functions of the runtime ------------------------------------------------------
+Pure   = @pure('pure' Signature Body);
+Fn     = @fn('fn' Signature Body);
+Signature = Name '(' @params(Params?) ')' @gives((':' Type)?);
+Params = Param (',' Param)*;
+Param  = @param(Name ':' Type);
+Native = @native('native' Name '(' @params(Params?) ')' Body);
+Truth  = @truth('truth' '(' Name ')' '=' Expr);
+Show   = @show('show' '(' Name ')' @cases(Case+));
+
+# ---- operations: cases, tried in order -----------------------------------------------
+Op      = @op('op' Name '(' @operands((Operand (',' Operand)*)?) ')' @cases(Case+));
+Operand = @rest(Name '...') | @fixed('const' Name ':' Type) | @operand(Name);
+Case    = @case('|' @guards((Guard (',' Guard)*)?) '=>' Block)
+        | @error('|' 'error' Template);
+Guard   = @per('per' Name '=' !'=' Expr) | @known(Name '=' !'=' Expr) | @is(Name ':' Type) | @when(Expr);
+
+# ---- statements and expressions -------------------------------------------------------------
+Body  = '=' Expr | Braces;
+Block = Braces | Expr;
+Braces = @block('{' Step* '}');
+Step  = @let('let' Name '=' Expr) ';'?
+      | @while('while' Expr Braces)
+      | @for('for' Name 'in' Expr '..' Expr Braces)
+      | @return('return' Expr?) ';'
+      | @set(Post '=' !'=' Expr) ';'?
+      | Expr ';'?;
+
+Expr  = @if('if' Expr Braces ('else' (@block(If) | Braces))?) | Or;
+If    = @if('if' Expr Braces ('else' (@block(If) | Braces))?);
+Or    = @or(And ('or' And)*);
+And   = @and(Not ('and' Not)*);
+Not   = @not('not' Not) | Test;
+Test  = @test(Sum (@compare(Compare) Space Sum | @kind('is') Type)?);
+Compare = '==' | '!=' | '<=' | '>=' | ('<' !'<') | ('>' !'>');
+Sum   = @sum(Term (@plus([+] | ('-' !'>')) Space Term)*);
+Term  = @term(Unary (@times([*/%&^] | '<<' | '>>') Space Unary)*);
+Unary = @minus('-' Unary) | Post;
+Post  = @post(Atom (@dot('.' Name) | @at('[' Expr ']') | @args('(' (Arg (',' Arg)*)? ')'))*);
+Arg   = @spread(Name '...') | Expr;
+Atom "an expression" = @group('(' Expr ')')
+      | @new('new' Name '{' (Init (',' Init)*)? '}')
+      | @enter('enter' Post)
+      | @again('again' Post)
+      | @raise('error' Expr)
+      | @symbol('name' String)
+      | @array('array' '[' Type ';' Expr ']')
+      | @number([0-9]+ ('.' [0-9]+)?) !Word Space
+      | Template | Name;
+Init  = @init(Name ':' Expr);
+
+# ---- words -------------------------------------------------------------------------------------
+# A text in double quotes; {…} in it is an expression whose text goes there.
+Template = @template(["] (@chars(Chars) | '{' @hole(Expr) "}")* ["]) Space;
+Chars    = ([^"\\{}\n] | "\\" .)+;
+String   = ["] @string(([^"\\\n] | "\\" .)*) ["] Space;
+Number   = @number([0-9]+) !Word Space;
+Name     = !Reserved @name([a-zA-Z_] Word*) Space;
+NameText = [A-Z] Word*;
+Reserved = ("if" | "else" | "let" | "while" | "for" | "in" | "return" | "new" | "or" | "and" | "not"
+          | "is" | "per" | "error" | "const") !Word;
+Word    = [a-zA-Z0-9_];
+Space   = ([ \t\r\n] | Comment)*;
+Comment = "#" [^\n]*;

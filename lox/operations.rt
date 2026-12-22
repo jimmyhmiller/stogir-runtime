@@ -1,0 +1,92 @@
+# What each operation does: the first case that fits. What `per` names is remembered where
+# the operation is in the program, with all that was found out of it.
+
+op Add(a, b)
+  | a: Number, b: Number => a + b
+  | a: String, b: String => new String { bytes: a.bytes + b.bytes }
+  | error "Operands must be two numbers or two strings."
+op Subtract(a, b) | a: Number, b: Number => a - b | error "Operands must be numbers."
+op Multiply(a, b) | a: Number, b: Number => a * b | error "Operands must be numbers."
+op Divide(a, b)   | a: Number, b: Number => a / b | error "Operands must be numbers."
+op Less(a, b)     | a: Number, b: Number => a < b | error "Operands must be numbers."
+op Greater(a, b)  | a: Number, b: Number => a > b | error "Operands must be numbers."
+op Negate(a)      | a: Number => -a | error "Operand must be a number."
+op Not(a)         | => not truth(a)
+op Equal(a, b)
+  | a: Number, b: Number => a == b
+  | a: String, b: String => a.bytes == b.bytes
+  | => a == b
+
+op Print(a) | => print("{a}\n")
+
+# ---- variables of the whole program -----------------------------------------------------
+op GetGlobal(const g: Global)
+  | value = g.value, value is Value => value
+  | error "Undefined variable '{g.name}'."
+op SetGlobal(const g: Global, v)
+  | g.value is Value => { g.value = v; v }
+  | error "Undefined variable '{g.name}'."
+op DefineGlobal(const g: Global, v) | => { g.value = v; v }
+
+# ---- calls ----------------------------------------------------------------------------------
+op Call(f, args...)
+  | f: Closure, per to = f.function, to.arity == args.count => enter f(f, args...)
+  | f: Class, per c = f, init = find(c.methods, name "init"), init is Closure, init.function.arity == args.count
+      => enter init(instance(c), args...)
+  | f: Class, per c = f, find(c.methods, name "init") is none, args.count == 0 => instance(c)
+  | f: Bound, f.method.function.arity == args.count => enter f.method(f.receiver, args...)
+  | f: Native => f.code(args...)
+  | f: Closure => error arity(f.function.arity, args.count)
+  | f: Bound   => error arity(f.method.function.arity, args.count)
+  | f: Class   => error arity(if find(f.methods, name "init") is Closure { find(f.methods, name "init").function.arity } else { 0 }, args.count)
+  | error "Can only call functions and classes."
+
+op Invoke(o, const m: Name, args...)
+  | o: Instance, per s = o.shape, at = place(s, m), at >= 0 => again Call(o.fields[at], args...)
+  | o: Instance, per s = o.shape, to = find(s.owner.methods, m), to is Closure, to.function.arity == args.count
+      => enter to(o, args...)
+  | o: Instance, to = find(o.shape.owner.methods, m), to is Closure => error arity(to.function.arity, args.count)
+  | o: Instance => error "Undefined property '{m}'."
+  | error "Only instances have methods."
+
+# ---- objects ---------------------------------------------------------------------------------
+op GetField(o, const n: Name)
+  | o: Instance, per s = o.shape, at = place(s, n), at >= 0 => o.fields[at]
+  | o: Instance, per s = o.shape, m = find(s.owner.methods, n), m is Closure => new Bound { receiver: o, method: m }
+  | o: Instance => error "Undefined property '{n}'."
+  | error "Only instances have properties."
+
+op SetField(o, const n: Name, v)
+  | o: Instance, per s = o.shape, at = place(s, n), at >= 0 => { o.fields[at] = v; v }
+  | o: Instance, per s = o.shape, after = with(s, n), s.count < o.fields.room => { o.fields[s.count] = v; o.shape = after; v }
+  | o: Instance => { widen_fields(o); let s = o.shape; o.fields[s.count] = v; o.shape = with(s, n); v }
+  | error "Only instances have fields."
+
+fn instance(c: Class): Instance = new Instance { shape: c.empty, fields: array [Value; c.room] }
+# The class remembers, so that the next one has room from the start.
+fn widen_fields(o: Instance) {
+  let c = o.shape.owner
+  let room = o.fields.room * 2 + 2
+  o.fields = grown(o.fields, room)
+  if c.room < room { c.room = room }
+}
+
+# ---- classes ------------------------------------------------------------------------------------
+op Class(const n: Name) | => {
+  let c = new Class { name: n, methods: new Table { count: 0, names: array [Name?; 0], values: array [Value; 0] }, empty: none, room: 0 }
+  c.empty = new Shape { owner: c, before: none, name: none, count: 0, after: array [Shape?; 0], ways: 0 }
+  c
+}
+op Inherit(c, super)
+  | c: Class, super: Class => { put_all(c.methods, super.methods); c }
+  | error "Superclass must be a class."
+op Method(c, const n: Name, m) | c: Class, m: Closure => { put(c.methods, n, m); c }
+op GetSuper(super, const n: Name, this)
+  | super: Class, per c = super, m = find(c.methods, n), m is Closure => new Bound { receiver: this, method: m }
+  | error "Undefined property '{n}'."
+op InvokeSuper(super, const n: Name, this, args...)
+  | super: Class, per c = super, m = find(c.methods, n), m is Closure, m.function.arity == args.count => enter m(this, args...)
+  | super: Class, m = find(super.methods, n), m is Closure => error arity(m.function.arity, args.count)
+  | error "Undefined property '{n}'."
+
+fn arity(wanted: Int, given: Int): Bytes = "Expected {wanted} arguments but got {given}."

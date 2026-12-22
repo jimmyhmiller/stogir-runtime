@@ -1,0 +1,89 @@
+# What each node of the grammar means. A child that is named is evaluated there; a node
+# with several meanings has the first that fits.
+
+eval program(all...) = { all...; return nil }
+eval block(all...)   = scope { all... }
+eval nothing()       = nil
+eval expression(e)   = e
+
+# ---- variables ----------------------------------------------------------------------------------
+eval var(n)          = declare n = nil else DefineGlobal(global n, nil)
+eval var(n, start)   = declare n = start else DefineGlobal(global n, start)
+eval name(n)         = variable n else GetGlobal(global n)
+eval this(k)         = { refuse "Can't use 'this' outside of a class." at k unless within class; variable "this" }
+eval assign(e)       = e
+eval assign(chain(name(n)), equals(_), v)            = variable n = v else SetGlobal(global n, v)
+eval assign(chain(first, most..., get(n)), equals(_), v) = SetField(chain(first, most...), name n, v)
+eval assign(_, equals(sign), _)                      = refuse "Invalid assignment target." at sign
+
+# ---- control ----------------------------------------------------------------------------------------
+eval if(test, yes)      = { if truth(test) { yes } }
+eval if(test, yes, no)  = { if truth(test) { yes } else { no } }
+eval while(test, body)  = loop { break unless truth(test); body }
+eval for(start, nothing(), nothing(), body) = scope { start; loop { body } }
+eval for(start, test, nothing(), body)      = scope { start; loop { break unless truth(test); body } }
+eval for(start, nothing(), next, body)      = scope { start; loop { body; next } }
+eval for(start, test, next, body)           = scope { start; loop { break unless truth(test); body; next } }
+eval and(a)          = a
+eval and(a, more...) = { let x = a; if truth(x) { and(more...) } else { x } }
+eval or(a)           = a
+eval or(a, more...)  = { let x = a; if truth(x) { x } else { or(more...) } }
+
+# ---- operators ------------------------------------------------------------------------------------------
+eval number(text)  = constant number(text)
+eval string(text)  = constant new String { bytes: text }
+eval true(_)       = true
+eval false(_)      = false
+eval nil(_)        = nil
+eval not(a)        = Not(a)
+eval negate(a)     = Negate(a)
+eval binary(a)     = a
+eval binary(most..., op('+'), b)  = Add(binary(most...), b)
+eval binary(most..., op('-'), b)  = Subtract(binary(most...), b)
+eval binary(most..., op('*'), b)  = Multiply(binary(most...), b)
+eval binary(most..., op('/'), b)  = Divide(binary(most...), b)
+eval binary(most..., op('<'), b)  = Less(binary(most...), b)
+eval binary(most..., op('>'), b)  = Greater(binary(most...), b)
+eval binary(most..., op('<='), b) = Not(Greater(binary(most...), b))
+eval binary(most..., op('>='), b) = Not(Less(binary(most...), b))
+eval binary(most..., op('=='), b) = Equal(binary(most...), b)
+eval binary(most..., op('!='), b) = Not(Equal(binary(most...), b))
+eval print(e)      = Print(e)
+
+# ---- functions and calls -----------------------------------------------------------------------------------
+eval chain(e)                                  = e
+eval chain(superget(k, n), args(all...))       = InvokeSuper(variable "super", name n, variable "this", all...)
+eval chain(first, most..., get(n), args(all...)) = Invoke(chain(first, most...), name n, all...)
+eval chain(first, most..., args(all...))       = Call(chain(first, most...), all...)
+eval chain(first, most..., get(n))             = GetField(chain(first, most...), name n)
+eval superget(k, n) = {
+  refuse "Can't use 'super' outside of a class." at k unless within class
+  refuse "Can't use 'super' in a class with no superclass." at k unless within subclass
+  GetSuper(variable "super", name n, variable "this")
+}
+eval fun(n, f)     = declare n then closure f of n as function else DefineGlobal(global n, closure f of n as function)
+eval return(k)     = { refuse "Can't return from top-level code." at k unless within function
+                       if within initializer { return variable "this" } else { return nil } }
+eval return(k, e)  = { refuse "Can't return from top-level code." at k unless within function
+                       refuse "Can't return a value from an initializer." at k if within initializer
+                       return e }
+
+# ---- classes -----------------------------------------------------------------------------------------------------
+eval class(n, super(), all) = {
+  let made = Class(name n)
+  declare n then made else DefineGlobal(global n, made)
+  scope as class { all }
+}
+eval class(n, super(name(parent)), all) = {
+  refuse "A class can't inherit from itself." at parent if same n parent
+  let made = Class(name n)
+  declare n then made else DefineGlobal(global n, made)
+  scope as class, subclass {
+    declare "super" = name(parent)
+    Inherit(made, variable "super")
+    all
+  }
+}
+eval methods(all...)   = { all... }
+eval method('init', f) = Method(made, name "init", closure f of "init" as initializer with "this")
+eval method(n, f)      = Method(made, name n, closure f of n as method with "this")

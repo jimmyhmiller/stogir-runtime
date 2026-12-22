@@ -1,0 +1,80 @@
+# Lox. A rule with a sentence for a label has to match where it is come to: if it does
+# not, the sentence is the error.
+syntax start Program;
+space Space;
+word Word;
+comment Comment;
+
+Program     = Space @program(Declaration*) !.;
+Declaration = Class | Fun | Var | Statement;
+Class = @class('class' ClassName @super(('<' SuperName)?) ClassOpens @methods((!'}' Method)*) ClassCloses);
+Fun   = @fun('fun' FunName Function);
+Method   = @method(MethodName Function);
+Function = @function(ParamsOpen @params((!')' ParamName (',' ParamName)*)?) ParamsClose BodyOpens Rest);
+Var   = @var('var' VarName ('=' Expression)? VarEnds);
+
+Statement = Print | Return | While | For | If | Block | @expression(Expression ExpressionEnds);
+Print  = @print('print' Expression PrintEnds);
+Return = @return(@keyword('return') (!';' Expression)? ReturnEnds);
+While  = @while('while' WhileOpens Expression ConditionEnds Statement);
+For    = @for('for' ForOpens (@nothing(';') | Var | @expression(Expression ExpressionEnds))
+              (@nothing(';') | Expression LoopTestEnds) (@nothing(')') | Expression ForCloses) Statement);
+If     = @if('if' IfOpens Expression ConditionEnds Statement ('else' Statement)?);
+Block  = '{' Rest;
+Rest   = @block((!'}' !End Declaration)*) BlockCloses;
+
+Expression = @assign(Or (@equals('=') Expression)?);
+Or         = @or(And ('or' And)*);
+And        = @and(Equality ('and' Equality)*);
+Equality   = @binary(Comparison (@op('==' | '!=') Comparison)*);
+Comparison = @binary(Term (@op('<=' | '>=' | '<' | '>') Term)*);
+Term       = @binary(Factor (@op('+' | '-') Factor)*);
+Factor     = @binary(Unary (@op('*' | '/') Unary)*);
+Unary      = @not('!' Unary) | @negate('-' Unary) | Call;
+Call       = @chain(Primary (@args('(' (!')' Expression (',' Expression)*)? ArgsClose) | @get('.' PropertyName))*);
+Primary "Expect expression." = @number([0-9]+ ("." [0-9]+)?) Space
+           | ["] @string([^"]*) StringCloses Space
+           | @true('true') | @false('false') | @nil('nil') | @this('this')
+           | @superget(@keyword('super') SuperDot SuperName2)
+           | '(' Expression GroupCloses | Name;
+
+ClassName     "Expect class name."               = Name;
+SuperName     "Expect superclass name."          = Name;
+FunName       "Expect function name."            = Name;
+MethodName    "Expect method name."              = Name;
+ParamName     "Expect parameter name."           = Name;
+VarName       "Expect variable name."            = Name;
+PropertyName  "Expect property name after '.'."  = Name;
+SuperName2    "Expect superclass method name."   = Name;
+SuperDot      "Expect '.' after 'super'."        = '.';
+ClassOpens    "Expect '{' before class body."    = '{';
+ClassCloses   "Expect '}' after class body."     = '}';
+ParamsOpen    "Expect '(' after function name."  = '(';
+ParamsClose   "Expect ')' after parameters."     = ')';
+BodyOpens     "Expect '{' before function body." = '{';
+BlockCloses   "Expect '}' after block."          = '}';
+ArgsClose     "Expect ')' after arguments."      = ')';
+GroupCloses   "Expect ')' after expression."     = ')';
+WhileOpens    "Expect '(' after 'while'."        = '(';
+ForOpens      "Expect '(' after 'for'."          = '(';
+IfOpens       "Expect '(' after 'if'."           = '(';
+ConditionEnds "Expect ')' after condition."      = ')';
+ForCloses     "Expect ')' after for clauses."    = ')';
+LoopTestEnds  "Expect ';' after loop condition." = ';';
+VarEnds       "Expect ';' after variable declaration." = ';';
+PrintEnds     "Expect ';' after value."          = ';';
+ReturnEnds    "Expect ';' after return value."   = ';';
+ExpressionEnds "Expect ';' after expression."    = ';';
+StringCloses  "Unterminated string."             = ["];
+
+Name  = !Keyword @name([a-zA-Z_] Word*) Space;
+Token = [a-zA-Z_] Word* | [0-9]+ ("." [0-9]+)? | ["] [^"]* ["] | [=!<>] "="? | [-+*/(){},.;];
+End   = !.;
+# What is passed over after an error, up to where a statement may begin.
+Skip  = (!(";" | Starts) .)* (";" Space)?;
+Starts = ("class" | "fun" | "var" | "for" | "if" | "while" | "print" | "return") !Word;
+Keyword = ("and" | "class" | "else" | "false" | "for" | "fun" | "if" | "nil" | "or" | "print" | "return"
+         | "super" | "this" | "true" | "var" | "while") !Word;
+Word    = [a-zA-Z0-9_];
+Space   = ([ \t\r\n] | Comment)*;
+Comment = "//" [^\n]*;

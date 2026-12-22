@@ -1,0 +1,32 @@
+# What a Lox value is, and what there is on the heap. A field is given once, when the
+# object is made, unless it is `var`; a `settled` one changes only before anyone relies on it.
+value Value = Number: Float | True | False | Nil | object
+
+object String   { bytes: Bytes }
+object Function { name: Name?, arity: Int, code: Code }
+object Cell     { var value: Value }
+object Closure  { function: Function, cells: [Cell] }
+object Native   { name: Name, arity: Int, code: NativeCode }
+object Class    { name: Name, settled methods: Table, settled var empty: Shape?, settled var room: Int }
+object Instance { var shape: Shape, var fields: [Value] }
+object Bound    { receiver: Value, method: Closure }
+object Global   { name: Name, settled var value: Value? }
+
+truth(v) = not (v is Nil or v is False)
+
+show(v)
+  | v: Number   => number_text(v)
+  | v: True     => "true"
+  | v: False    => "false"
+  | v: Nil      => "nil"
+  | v: String   => v.bytes
+  | v: Function => function_text(v)
+  | v: Closure  => function_text(v.function)
+  | v: Bound    => function_text(v.method.function)
+  | v: Native   => "<native fn>"
+  | v: Class    => "{v.name}"
+  | v: Instance => "{v.shape.owner.name} instance"
+
+fn function_text(f: Function): Bytes = if f.name is Name { "<fn {f.name}>" } else { "<script>" }
+
+native clock() = seconds()

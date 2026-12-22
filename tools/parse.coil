@@ -1,0 +1,29 @@
+;;; parse GRAMMAR FILE…: whether each file is what the grammar says, and where it is not.
+(module stogir-runtime.tools.parse)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.fs" :as fs)
+(import "coil.string" :as str)
+(import "coil.result" :use [Ok Err])
+(import "coil.langkit.grammar" :as grammar)
+(import "coil.langkit.peg" :as peg)
+(import "coil.langkit.source" :as source)
+
+(defn file-text [(path String)] (-> String)
+  (match (fs/read-text (malloc-allocator) path)
+    (Ok [text] text)
+    (Err [_] (panic "cannot read {}" path))))
+
+(defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)
+  (let [a (malloc-allocator)
+        path (str/from-cstr (load (index argv 1)))
+        (mut failed) 0]
+    (match (grammar/read (file-text path) a)
+      (Err [d] (do (println "{}" (source/render a path (file-text path) d)) 1))
+      (Ok [g]
+        (do (for [i (range 2 (cast i64 argc))]
+              (let [file (str/from-cstr (load (index argv i))) text (file-text file)]
+                (match (peg/parse g text a)
+                  (Err [d] (do (set! failed (+ failed 1)) (println "{}" (source/render a file text d))))
+                  (Ok [_] (do)))))
+            (println "{} files, {} refused" (- (cast i64 argc) 2) failed)
+            (if (= failed 0) 0 1))))))

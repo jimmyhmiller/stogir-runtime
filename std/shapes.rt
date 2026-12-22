@@ -1,0 +1,22 @@
+# Which fields an object has, and where: a shape is the one before it and one name more. Objects
+# that got the same fields in the same order have one shape, so what is found out of a shape
+# is so of them all.
+object Shape { owner: Owner, before: Shape?, name: Name?, count: Int, settled var after: [Shape?], settled var ways: Int }
+
+pure place(s: Shape, name: Name): Int {
+  let at = s
+  while at.count > 0 {
+    if at.name == name { return at.count - 1; }
+    at = at.before
+  }
+  0 - 1
+}
+# The shape of an object of shape `s` that gets a field `name`.
+fn with(s: Shape, name: Name): Shape {
+  for i in 0 .. s.ways { if s.after[i].name == name { return s.after[i]; } }
+  let made = new Shape { owner: s.owner, before: s, name: name, count: s.count + 1, after: array [Shape?; 0], ways: 0 }
+  if s.ways == s.after.room { s.after = grown(s.after, s.ways * 2 + 1) }
+  s.after[s.ways] = made
+  s.ways = s.ways + 1
+  made
+}

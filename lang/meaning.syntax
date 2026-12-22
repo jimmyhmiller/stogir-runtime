@@ -1,0 +1,46 @@
+# The notation that says what the nodes of a grammar mean: which operations are done, in
+# which order, with what in which variables. A child that is named is evaluated there.
+syntax start File;
+space Space;
+word Word;
+comment Comment;
+
+File = Space @file(Eval*) !.;
+Eval "a meaning, eval node(…) = …" = @eval('eval' Node '=' Expr);
+
+# ---- the shape of a node -------------------------------------------------------------
+Node = @node(Name '(' (Part (',' Part)*)? ')');
+Part = @all(Name '...') | @text(Quoted) | @any('_') | Node | @one(Name);
+
+# ---- what it does ----------------------------------------------------------------------
+Expr "what it means" = Block | If | Return | Loop | Break | Refuse | Declare | Let | Scope | Closure | Variable | Constant
+     | @truth('truth' '(' Expr ')') | @symbol('name' Name) | @symbol('name' String) | @global('global' Name)
+     | @true('true') | @false('false') | @nil('nil')
+     | @do(Name '(' (Argument (',' Argument)*)? ')') | @child(Name);
+Argument = @spread(Name '...') | Expr;
+Block    = '{' @block((Step ';'?)*) '}';
+Step     = @spread(Name '...') | Expr;
+Scope    = @scope('scope' @within(('as' Name (',' Name)*)?) Block);
+Let      = @let('let' Name '=' Expr);
+If       = @if('if' Test Block ('else' Block)?);
+Loop     = @loop('loop' Block);
+Break    = @break('break' Unless);
+Return   = @return('return' Expr);
+Refuse   = @refuse('refuse' String 'at' Name Unless?);
+Unless   = @unless('unless' Test) | @when('if' Test);
+Test     = @within('within' Name) | @truth('truth' '(' Expr ')') | @same('same' Name Name);
+# `declare n = e` can be named after `e`, and `declare n then e` in it too. `else` is for where
+# no scope is around it.
+Declare  = @declare('declare' Variable1 (@after('=') | @before('then')) Expr ('else' Expr)?);
+Variable = @assigned('variable' Variable1 '=' Expr ('else' Expr)?) | @variable('variable' Variable1 ('else' Expr)?);
+Variable1 = @symbol(String) | @symbol(Name);
+Closure  = @closure('closure' Name 'of' Name @within(('as' Name)?) ('with' @slot(String))?);
+Constant = @constant('constant' (@number('number' '(' Name ')') | @object('new' Name '{' Name ':' Name '}')));
+
+String   = ["] @string(([^"\\\n] | "\\" .)*) ["] Space;
+Quoted   = ['] @quoted([^'\n]*) ['] Space;
+Name     = !Reserved @name([a-zA-Z_] Word*) Space;
+Reserved = ("else" | "eval" | "at" | "unless" | "within" | "new" | "of" | "with" | "as" | "then") !Word;
+Word    = [a-zA-Z0-9_];
+Space   = ([ \t\r\n] | Comment)*;
+Comment = "#" [^\n]*;

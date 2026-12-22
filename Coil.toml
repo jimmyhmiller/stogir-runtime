@@ -1,0 +1,9 @@
+# Whole language runtimes from descriptions: lang/ has the notations and what compiles them,
+# engine/ what every language made with them stands on, std/ parts of languages written in
+# them, and lox/ a language.
+[package]
+name = "stogir-runtime"
+source-roots = ["lang", "engine", "tools"]
+
+[dependencies]
+native-backend = { path = "../coil-stogir-declarative/.worktrees/stogir-runtime" }

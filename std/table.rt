@@ -1,0 +1,33 @@
+# A table from names to values. Names are interned, so that one is another if it is the same
+# object. It has room for a power of two, and is never more than three quarters full.
+object Table { var count: Int, var names: [Name?], var values: [Value] }
+
+pure place_of(t: Table, name: Name): Int {
+  let mask = t.names.room - 1
+  let at = name.hash & mask
+  while t.names[at] is Name and t.names[at] != name { at = (at + 1) & mask }
+  at
+}
+pure find(t: Table, name: Name): Value? {
+  if t.count == 0 { return none; }
+  let at = place_of(t, name)
+  if t.names[at] == name { t.values[at] } else { none }
+}
+fn put(t: Table, name: Name, value: Value) {
+  if (t.count + 1) * 4 > t.names.room * 3 { widen(t) }
+  let at = place_of(t, name)
+  if t.names[at] != name { t.names[at] = name; t.count = t.count + 1 }
+  t.values[at] = value
+}
+fn widen(t: Table) {
+  let names = t.names
+  let values = t.values
+  let room = names.room
+  t.names = array [Name?; if room == 0 { 8 } else { room * 2 }]
+  t.values = array [Value; t.names.room]
+  t.count = 0
+  for i in 0 .. room { if names[i] is Name { put(t, names[i], values[i]) } }
+}
+fn put_all(to: Table, from: Table) {
+  for i in 0 .. from.names.room { if from.names[i] is Name { put(to, from.names[i], from.values[i]) } }
+}
