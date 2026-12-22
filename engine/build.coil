@@ -18,7 +18,9 @@
 ;;; `runtime` has the symbol of each function of the runtime that compiled code calls, by its number;
 ;;; `yes` and `no` are the values a truth is. Where there are `maps`, each call of the runtime is a
 ;;; site of them, where a collector may look at what the code holds.
-(defstruct Builder [(f (ptr cir/Func)) (runtime (ptr u32)) (yes i64) (no i64) (maps (ptr cir-maps/Maps))])
+;;; `sites` has, for each mapped call, `now`: what the compiler says it is of (an instruction of the IR).
+(defstruct Builder [(f (ptr cir/Func)) (runtime (ptr u32)) (yes i64) (no i64) (maps (ptr cir-maps/Maps)) (now i64) (sites (ptr (ArrayList i64)))])
+(defn no-sites [] (-> (ptr (ArrayList i64))) (p/cast (ptr (ArrayList i64)) 0))
 (defn no-maps [] (-> (ptr cir-maps/Maps)) (p/cast (ptr cir-maps/Maps) 0))
 
 ;;; What something is in a register.
@@ -170,7 +172,11 @@
     (push! (mut types) (cast u8 cop/T-I64))
     (let [v (cir/call! (.f b) symbol (cir/none) (p/cast (ptr (ArrayList u32)) (mut all)) (p/cast (ptr (ArrayList u32)) (mut flags))
                        (p/cast (ptr (ArrayList u8)) (mut types)) false)]
-      (when (!= (p/cast i64 (.maps b)) 0) (cir-maps/site! (.maps b) v) (do))
+      (when (!= (p/cast i64 (.maps b)) 0)
+        (let [k (cir-maps/site! (.maps b) v)]
+          (when (!= (p/cast i64 (.sites b)) 0)
+            (when (!= (cast i64 k) (len (p/load (.sites b)))) (panic "the maps number calls other than in the order they are made"))
+            (push! (.sites b) (.now b)))))
       (free! (mut all))
       (free! (mut flags))
       (free! (mut types))

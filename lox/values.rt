@@ -61,3 +61,13 @@ op GetCell(c)
 op SetCell(c, v)
   | c: Cell => { c.value = v; v }
   | error "Only a cell has a value (this is a mistake of the compiler)."
+
+# ---- what a program says that is refused, or fails ---------------------------------------------------
+errors {
+  at     "[line {line}] Error at '{token}': {message}"
+  end    "[line {line}] Error at end: {message}"
+  bare   "[line {line}] Error: {message}" for "Unterminated string.", "Unexpected character."
+  frame  "[line {line}] in {name}()"
+  script "[line {line}] in script"
+  status 65 70
+}

@@ -16,9 +16,11 @@ Grammar  = @grammar('grammar' String);
 # What the nodes of the grammar mean (meaning.syntax).
 Meaning  = @meaning('meaning' String);
 Recover  = @recover('recover' Name 'after' Name);
-Errors   = @errors('errors' '{' @syntax('syntax' Template) @bare('bare' String (',' String)*)
-                   @runtime('runtime' Template) @frame('frame' Template) @status(Status Status) '}');
-Status   = 'status' Number;
+# What a program that is refused, or that fails as it runs, says: of a part of it (`token`), of its
+# end, or of none, for those messages; and then of each function it is in, the outermost the script.
+# The status it ends with, if it is refused or if it fails.
+Errors   = @errors('errors' '{' @at('at' Template) @end('end' Template) @bare('bare' Template 'for' String (',' String)*)
+                   @frame('frame' Template) @script('script' Template) @status('status' Number Number) '}');
 Limit    = @limit('limit' 'calls' Number 'error' Template);
 
 # ---- values and objects -------------------------------------------------------------

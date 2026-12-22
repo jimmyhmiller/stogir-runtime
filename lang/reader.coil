@@ -46,7 +46,7 @@
   (let [a (expansion-allocator) (mut files) (list [Node]) (mut out) (StringBuilder::new a)]
     (gather! path text (notation) (mut files))
     (let [(mut m) (model/of-files files)]
-      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"stogir-runtime.engine.program\" :as program)\n(import \"stogir-runtime.engine.symbols\" :as symbols)\n(import \"stogir-runtime.engine.meaning\" :as meaning)\n(import \"coil.cc\" :as cc)\n(import \"coil.arraylist\" :use [ArrayList])\n")
+      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"stogir-runtime.engine.program\" :as program)\n(import \"stogir-runtime.engine.symbols\" :as symbols)\n(import \"stogir-runtime.engine.meaning\" :as meaning)\n(import \"stogir-runtime.engine.frames\" :as frames)\n(import \"coil.cc\" :as cc)\n(import \"coil.arraylist\" :use [ArrayList])\n(import \"coil.alloc\" :use [malloc-allocator])\n(import \"coil.string\" :use [format StringBuilder])\n")
       (kinds! (mut out) m)
       (for [f (.functions m)] (when (not (.given f)) (push-str! (mut out) (run/function-text (mut m) f))))
       (when (>= (model/function-named m "symbol") 0)
@@ -63,6 +63,44 @@
             (push-str! (mut out) (program-text (mut m) files item (tree/beside (.path (.file f)) (tree/text (tree/child item 0))) (.path (.file f)))))))
       (finish! (mut out)))))
 
+;;; What a program says that is refused, or fails (`errors`), as functions of the parts each is made of.
+(defn errors-text [(files (ArrayList Node)) (item Node)] (-> String)
+  (let [a (expansion-allocator) (mut out) (StringBuilder::new a) (mut found) (None [Node])]
+    (for [f files] (for [e (tree/children f)] (when (tree/tag? e "errors") (set! found (Some e)))))
+    (match found
+      (None [] (tree/fail item "a program is refused, or fails, and nothing says what it says then (errors { … })"))
+      (Some [e]
+        (do (format! (mut out) "(defn error-at [(line i64) (token String) (message String)] (-> String) {})\n" (template-text (tree/child (tree/child e 0) 0) ["line" "token" "message"]))
+            (format! (mut out) "(defn error-end [(line i64) (message String)] (-> String) {})\n" (template-text (tree/child (tree/child e 1) 0) ["line" "message"]))
+            (format! (mut out) "(defn error-bare [(line i64) (message String)] (-> String) {})\n" (template-text (tree/child (tree/child e 2) 0) ["line" "message"]))
+            (push-str! (mut out) "(defn bare? [(message String)] (-> bool) (or false")
+            (for [i (range 1 (tree/count-of (tree/child e 2)))] (format! (mut out) " (= message \"{}\")" (tree/raw (tree/child (tree/child e 2) i))))
+            (push-str! (mut out) "))\n")
+            (format! (mut out) "(defn error-frame [(line i64) (name String)] (-> String) {})\n" (template-text (tree/child (tree/child e 3) 0) ["line" "name"]))
+            (format! (mut out) "(defn error-script [(line i64)] (-> String) {})\n" (template-text (tree/child (tree/child e 4) 0) ["line"]))
+            (format! (mut out) "(const REFUSED-STATUS {})\n(const RUNTIME-STATUS {})\n" (tree/text (tree/child (tree/child e 5) 0)) (tree/text (tree/child (tree/child e 5) 1)))
+            (push-str! (mut out) "(defn trace :cc (cc/NativeCc::C) [] (-> void)\n  (for [w (program/where)]\n    (text/print-to! (: 2 i32) (text/of (if (= (program/named (.function w)) 0) (error-script (.line w)) (error-frame (.line w) (program/name-of (.function w))))))))\n")
+            (finish! (mut out)))))))
+;;; A template whose holes are names of these, as Coil that makes its text.
+(defn template-text [(t Node) (names (slice String))] (-> String)
+  (let [a (expansion-allocator) (mut out) (StringBuilder::new a)]
+    (push-str! (mut out) "(let [(mut b-) (StringBuilder::new (malloc-allocator))]")
+    (for [part (tree/children t)]
+      (if (tree/tag? part "chars")
+          (format! (mut out) " (push-str! (mut b-) \"{}\")" (tree/raw part))
+          (let [hole (tree/child part 0) name (tree/text hole) (mut known) false]
+            (for [x names] (when (= x name) (set! known true)))
+            (when (not known)
+              (tree/fail hole (format a "what is said here is made of {}" (join names))))
+            (if (= name "line")
+                (format! (mut out) " (push-str! (mut b-) (format (malloc-allocator) \"{}\" line))" "{}")
+                (format! (mut out) " (push-str! (mut b-) {})" name)))))
+    (push-str! (mut out) " (push-str! (mut b-) \"\\n\") (finish! (mut b-)))")
+    (finish! (mut out))))
+(defn join [(names (slice String))] (-> String)
+  (let [(mut out) (StringBuilder::new (expansion-allocator))]
+    (for [i (range 0 (len names))] (when (> i 0) (push-str! (mut out) ", ")) (push-str! (mut out) (get names i)))
+    (finish! (mut out))))
 ;;; The native functions, each as a function of C that is given words, and as the value it is to a program.
 (defn natives! [(out (mut StringBuilder)) (m model/Model)] (-> void)
   (let [(mut k) 0 (mut texts) (StringBuilder::new (expansion-allocator)) (mut words) (StringBuilder::new (expansion-allocator))]
@@ -97,8 +135,9 @@
       (push-str! (mut out) "(defn meaning-global [(t String)] (-> i64) (symbols/named-in (symbols/globals) (fnptr-of make-global) (text/of t)))\n"))
     (push-str! (mut out) "(defn meaning-operations [] (-> meaning/Operations)\n  (meaning/Operations :closure operation-Closure :capture operation-Capture :cell operation-Cell :captured operation-Captured :get-cell operation-GetCell :set-cell operation-SetCell :yes YES :no NO :nil meaning-nil))\n")
     (push-str! (mut out) (meanings/meanings-text m path from))
-    (push-str! (mut out) "(defn meaning-pass [(source (ptr meaning/Source)) (captured (ArrayList bool)) (first bool)] (-> (ptr meaning/Compiling))\n  (let [c (meaning/compiling (meaning-operations) captured first)]\n    (meaning/begin! c \"script\" \"script\" \"\" (meaning/no-names))\n    (mean c (meaning/root source))\n    c))\n")
-    (push-str! (mut out) "(defn run-program [(path String) (text String)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds))\n  (program/start! (language))\n  (let [source (meaning/parse GRAMMAR (meaning-through) path text) one (meaning-pass source (meaning/no-captured) true)]\n    (meaning/run! (meaning-pass source (meaning/captured-of one) false))))\n")
+    (push-str! (mut out) (errors-text files item))
+    (push-str! (mut out) "(defn meaning-pass [(source (ptr meaning/Source)) (captured (ArrayList bool)) (first bool)] (-> (ptr meaning/Compiling))\n  (let [c (meaning/compiling (meaning-operations) captured first)]\n    (meaning/begin! c \"script\" 0 \"script\" \"\" (meaning/no-names))\n    (mean c (meaning/root source))\n    c))\n")
+    (push-str! (mut out) "(defn run-program [(path String) (text String)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds))\n  (program/start! (language))\n  (fail/failing! (fnptr-of trace) RUNTIME-STATUS)\n  (let [source (meaning/parse GRAMMAR (meaning-through) path text) one (meaning-pass source (meaning/no-captured) true) two (meaning-pass source (meaning/captured-of one) false)]\n    (when (meaning/refused? two)\n      (for [r (meaning/refusals two)] (text/print-to! (: 2 i32) (text/of (error-at (.line r) (.at r) (.message r)))))\n      (meaning/exit (: REFUSED-STATUS i32)))\n    (meaning/run! two)))\n")
     (finish! (mut out))))
 (defn escaped [(text String)] (-> String)
   (let [(mut out) (StringBuilder::new (expansion-allocator))]

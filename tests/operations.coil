@@ -21,6 +21,7 @@
 (import "stogir-runtime.engine.build" :as build)
 (import "stogir-runtime.engine.site" :as site)
 (import "operations" :as ops)
+(import "stogir-runtime.engine.compile" :as compile)
 
 (defn begin! [] (-> void)
   (let [kinds (p/cast (ptr heap/Kind) (heap/malloc (* ops/KINDS (sizeof heap/Kind))))]
@@ -110,14 +111,15 @@
 (defn compiled [] (-> Compiled)
   (let [m (code/maker) (mut runtime) (ArrayList::new [u32] (malloc-allocator))]
     (for [i (range 0 ops/CALLED)]
-      (push! (mut runtime) (code/name! m (format (malloc-allocator) "body{}" i) (p/cast u64 (ops/called i)))))
+      ; Through a door, as compiled code calls each (engine/frames.coil).
+      (push! (mut runtime) (compile/door! m (format (malloc-allocator) "body{}" i) (p/cast u64 (ops/called i)) (ops/counts i))))
     (Compiled :maker m :runtime runtime)))
 
 ;;; The operation for what `s` remembers, with these fixed operands (the others are -1), at `level`:
 ;;; a function of its other operands.
 (defn operation! [(c (ptr Compiled)) (operation i64) (fixed (slice i64)) (s (ptr i64)) (level i64)] (-> code/Made)
   (let [(mut func) (cir/Func::new) f (p/cast (ptr cir/Func) (mut func))
-        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes ops/constant-True :no ops/constant-False :maps (build/no-maps))
+        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes ops/constant-True :no ops/constant-False :maps (build/no-maps) :now 0 :sites (build/no-sites))
         b (p/cast (ptr build/Builder) (mut builder))
         (mut x) (ArrayList::new [build/X] (malloc-allocator))]
     (cir/reset! f "function")

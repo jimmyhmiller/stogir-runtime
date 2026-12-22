@@ -14,9 +14,11 @@
 (import "stogir-runtime.engine.ir" :as ir)
 (import "stogir-runtime.engine.compile" :as compile)
 (import "stogir-runtime.engine.language" :as language :use [Language])
+(import "coil.arraylist" :use [ArrayList])
+(import "stogir-runtime.engine.frames" :as frames)
 
 ;;; A function of the program, and its code once it has been entered.
-(defstruct Compiled [(function ir/Function) (made bool) (first code/Made)])
+(defstruct Compiled [(function ir/Function) (made bool) (first compile/Made)])
 
 (defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64))])
 (def the-program (var-static Program (zeroed Program)))
@@ -32,7 +34,7 @@
 ;;; The word that is `f` to a language.
 (defn code! [(f ir/Function)] (-> i64)
   (ir/check f)
-  (p/cast i64 (box! (malloc-allocator) Compiled (Compiled :function f :made false :first (zeroed code/Made)))))
+  (p/cast i64 (box! (malloc-allocator) Compiled (Compiled :function f :made false :first (zeroed compile/Made)))))
 (defn code-of [(word i64)] (-> (ptr Compiled))
   (when (= word 0) (panic "no code is entered"))
   (p/cast (ptr Compiled) word))
@@ -47,8 +49,24 @@
     (for [i (range 0 (.count rest))] (store! (p/index (.words p) (+ (len first) i)) (heap/word-at rest i)))
     (when (not (.made c))
       (set! (.first c) (compile/compile! (field p compiler) (.function c) compile/FIRST))
+      (frames/made! (field (field c first) code) word (.sites (.first c)))
       (set! (.made c) true))
-    (compile/run (.first c) (.words p))))
+    (let [was (frames/entering!) r (compile/run (.first c) (.words p))]
+      (frames/entered! was)
+      r)))
+
+;;; Where the program is, from the innermost function out: each function's word, and the line of
+;;; the program it is at.
+(defstruct Where [(function i64) (line i64)])
+(defn where [] (-> (ArrayList Where))
+  (let [(mut out) (ArrayList::new [Where] (malloc-allocator))]
+    (for [f (frames/all)]
+      (let [c (code-of (.function f))]
+        (push! (mut out) (Where :function (.function f) :line (.line (get (.code (.function c)) (.instruction f)))))))
+    out))
+;;; The word of a function's name to the language, or 0 where it has none.
+(defn named [(word i64)] (-> i64) (.named (.function (code-of word))))
+(defn name-of [(word i64)] (-> String) (.name (.function (code-of word))))
 
 ;;; A function of the runtime that a language gives its programs, as a word: what it gives for its
 ;;; arguments, which are words.

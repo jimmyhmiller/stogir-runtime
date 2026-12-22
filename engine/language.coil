@@ -5,8 +5,9 @@
 (import "stogir-runtime.engine.build" :as build)
 
 (defstruct Language
-  [; Operation `operation` done at once, of `count` words, remembering at the site.
-   (operate (fnptr (cc/NativeCc::C) [i64 (ptr i64) (ptr i64) i64] i64))
+  [; Operation `operation` done at once, of `count` words, remembering at the site; called through a
+   ; door, with where it is called from first (engine/frames.coil), as each function compiled code calls is.
+   (operate (fnptr (cc/NativeCc::C) [u64 i64 (ptr i64) (ptr i64) i64] i64))
    ; The same in compiled code, for what the site remembers; to the block given where the runtime is to do it.
    (build-operation (fnptr (cc/NativeCc::C) [(ptr build/Builder) i64 (ptr build/X) i64 (ptr i64) u32] build/X))
    ; Whether a value is what the language takes for true, in compiled code.
@@ -17,5 +18,7 @@
    ; The functions of the runtime compiled code calls, by number.
    (calls i64)
    (called (fnptr (cc/NativeCc::C) [i64] (ptr i8)))
+   ; How many words each is given, besides where it is called from.
+   (counts (fnptr (cc/NativeCc::C) [i64] i64))
    ; The values a truth is.
    (yes i64) (no i64)])

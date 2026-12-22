@@ -16,20 +16,23 @@
 (const JUMP 4)       ; to a
 (const RETURN 5)     ; a
 
-(defstruct Instruction [(op i64) (to i64) (a i64) (b i64) (word i64) (args (ArrayList i64)) (site (ptr i64))])
-;;; The first `params` places are what it is given.
-(defstruct Function [(name String) (params i64) (places i64) (code (ArrayList Instruction))])
+;;; `line` is where in the program it is of, for what a program that fails says.
+(defstruct Instruction [(op i64) (to i64) (a i64) (b i64) (word i64) (args (ArrayList i64)) (site (ptr i64)) (line i64)])
+;;; The first `params` places are what it is given. `named` is the word of its name to the
+;;; language, if it has one; `line` is what is made next is of.
+(defstruct Function [(name String) (params i64) (places i64) (code (ArrayList Instruction)) (named i64) (line i64)])
 
 (defn function [(name String) (params i64)] (-> Function)
-  (Function :name name :params params :places params :code (ArrayList::new [Instruction] (malloc-allocator))))
+  (Function :name name :params params :places params :code (ArrayList::new [Instruction] (malloc-allocator)) :named 0 :line 0))
 (defn none [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
 (defn instruction [(op i64) (to i64) (a i64) (b i64)] (-> Instruction)
-  (Instruction :op op :to to :a a :b b :word 0 :args (none) :site (site/none)))
+  (Instruction :op op :to to :a a :b b :word 0 :args (none) :site (site/none) :line 0))
 
 ;;; ---- making one ----------------------------------------------------------------------------------
 (defn place! [(f (mut Function))] (-> i64) (let [p (.places f)] (set! (.places f) (+ p 1)) p))
 (defn here [(f Function)] (-> i64) (len (.code f)))
-(defn add! [(f (mut Function)) (i Instruction)] (-> i64) (let [at (here f)] (push! (mut (.code f)) i) at))
+(defn add! [(f (mut Function)) (i Instruction)] (-> i64)
+  (let [at (here f) (mut x) i] (set! (.line x) (.line f)) (push! (mut (.code f)) x) at))
 
 (defn constant! [(f (mut Function)) (to i64) (word i64)] (-> void)
   (let [(mut i) (instruction CONSTANT to 0 0)] (set! (.word i) word) (add! (mut f) i) (do)))

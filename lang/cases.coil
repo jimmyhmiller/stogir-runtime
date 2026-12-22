@@ -18,8 +18,9 @@
 (import "stogir-runtime.lang.run" :as run :use [Scope Made])
 
 ;;; Which bodies are functions of the runtime: their names, by the number compiled code calls them by.
-(defstruct Out [(text StringBuilder) (called (ArrayList String))])
-(defn out [] (-> Out) (Out :text (StringBuilder::new (expansion-allocator)) :called (list [String])))
+;;; `counts`: how many words each function compiled code calls is given, besides where it is called from.
+(defstruct Out [(text StringBuilder) (called (ArrayList String)) (counts (ArrayList i64))])
+(defn out [] (-> Out) (Out :text (StringBuilder::new (expansion-allocator)) :called (list [String]) :counts (list [i64])))
 
 (defn declared [(m (ptr Model)) (o Operation) (way String)] (-> Scope)
   (let [(mut s) (run/scope m (Type::Any))]
@@ -262,7 +263,9 @@
 (defn body-function! [(to (mut Out)) (m (ptr Model)) (o Operation) (k i64)] (-> void)
   (let [a (expansion-allocator) name (format a "body-{}-{}" (.name o) k) (mut s) (declared m o run/DONE)]
     (push! (mut (.called to)) name)
-    (format! (mut (.text to)) "(defn {} :cc (cc/NativeCc::C) [" name)
+    (let [(mut n) 0] (for [p (.params o)] (set! n (+ n (if (.rest p) 2 1)))) (push! (mut (.counts to)) n))
+    ; Called through a door, which gives where it is called from first (engine/frames.coil).
+    (format! (mut (.text to)) "(defn {} :cc (cc/NativeCc::C) [(record u64) " name)
     (for [p (.params o)] (if (.rest p) (format! (mut (.text to)) "(g-{} (ptr i64)) (count-{} i64) " (.name p) (.name p)) (format! (mut (.text to)) "(g-{} i64) " (.name p))))
     (push-str! (mut (.text to)) "] (-> i64) (let [")
     (for [p (.params o)]
@@ -270,7 +273,7 @@
                (cond (.rest p) (format a "(heap/Words :at g-{} :count count-{})" (.name p) (.name p))
                      (types/reference? (.type p)) (format a "(heap/object g-{})" (.name p))
                      :else (format a "g-{}" (.name p)))))
-    (format! (mut (.text to)) "site (site/none)] (block :whole {} (unreachable))))\n" (done-case (mut s) o k ""))))
+    (format! (mut (.text to)) "site (site/none)] (frames/from! record) (let [r- (block :whole {} (unreachable))] (frames/back!) r-)))\n" (done-case (mut s) o k ""))))
 
 ;;; ---- by number, for whoever does not know the language --------------------------------------------
 ;;; An operation in compiled code: its cases in turn, each keyed one once for each entry of the site
@@ -356,11 +359,16 @@
     (format! (mut (.text to)) "(const CALLED {})\n(defn called [(i i64)] (-> (ptr i8))\n  (cond" (len (.called to)))
     (for [i (range 0 (len (.called to)))] (format! (mut (.text to)) " (= i {}) (p/cast (ptr i8) (fnptr-of {}))" i (get (.called to) i)))
     (push-str! (mut (.text to)) " :else (panic \"compiled code calls no function {} of the runtime\" i)))\n")
+    (push-str! (mut (.text to)) "(defn counts [(i i64)] (-> i64)\n  (cond")
+    (for [i (range 0 (len (.counts to)))] (format! (mut (.text to)) " (= i {}) {}" i (get (.counts to) i)))
+    (push-str! (mut (.text to)) " :else (panic \"compiled code calls no function {} of the runtime\" i)))\n")
     (format! (mut (.text to)) "(const YES {})\n(const NO {})\n" (truth-word m "True") (truth-word m "False"))
     (push-str! (mut (.text to)) LANGUAGE)))
 ;;; What the engine has of the language (engine/language.coil).
-(const LANGUAGE "(defn operate :cc (cc/NativeCc::C) [(operation i64) (site (ptr i64)) (x (ptr i64)) (count i64)] (-> i64)
-  (do-operation operation site (slice::new x count)))
+(const LANGUAGE "(defn operate :cc (cc/NativeCc::C) [(record u64) (operation i64) (site (ptr i64)) (x (ptr i64)) (count i64)] (-> i64)
+  (frames/from! record)
+  (let [r (do-operation operation site (slice::new x count))] (frames/back!) r))
+(defn counts-of :cc (cc/NativeCc::C) [(i i64)] (-> i64) (counts i))
 (defn build-operation-of :cc (cc/NativeCc::C) [(b (ptr build/Builder)) (operation i64) (x (ptr build/X)) (count i64) (site (ptr i64)) (missed u32)] (-> build/X)
   (build-operation b operation (slice::new x count) site missed))
 (defn operands-of :cc (cc/NativeCc::C) [(operation i64)] (-> i64) (get OPERANDS operation))
@@ -368,7 +376,7 @@
 (defn called-of :cc (cc/NativeCc::C) [(i i64)] (-> (ptr i8)) (called i))
 (defn language [] (-> language/Language)
   (language/Language :operate (fnptr-of operate) :build-operation (fnptr-of build-operation-of) :build-truth (fnptr-of build-truth)
-    :operations OPERATIONS :operands (fnptr-of operands-of) :fixed (fnptr-of fixed-of) :calls CALLED :called (fnptr-of called-of)
+    :operations OPERATIONS :operands (fnptr-of operands-of) :fixed (fnptr-of fixed-of) :calls CALLED :called (fnptr-of called-of) :counts (fnptr-of counts-of)
     :yes YES :no NO))
 ")
 ;;; Whether a value is true, as the language's `truth` says, in compiled code.

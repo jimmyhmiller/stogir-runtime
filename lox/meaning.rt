@@ -57,7 +57,11 @@ eval print(e)      = Print(e)
 
 # ---- functions and calls -----------------------------------------------------------------------------------
 eval chain(e)                                  = e
-eval chain(superget(k, n), args(all...))       = InvokeSuper(variable "super", name n, variable "this", all...)
+eval chain(superget(k, n), args(all...))       = {
+  refuse "Can't use 'super' outside of a class." at k unless within class
+  refuse "Can't use 'super' in a class with no superclass." at k unless within subclass
+  InvokeSuper(variable "super", name n, variable "this", all...)
+}
 eval chain(first, most..., get(n), args(all...)) = Invoke(chain(first, most...), name n, all...)
 eval chain(first, most..., args(all...))       = Call(chain(first, most...), all...)
 eval chain(first, most..., get(n))             = GetField(chain(first, most...), name n)

@@ -228,8 +228,8 @@
         kind (if (= (len within) 0) "\"function\"" (quoted (tree/text (get within 0))))
         slot (if (= (tree/count-of n) 4) (quoted (tree/raw (tree/child (tree/child n 3) 0))) "\"\"")
         f (fresh! (mut g) "f") ps (fresh! (mut g) "params") inner (fresh! (mut g) "inner") made (fresh! (mut g) "made")]
-    (format a "(let [{} {} {} (meaning/params {}) {} (do (meaning/begin! c {} {} {} (slice {})) (meaning/current c))] (mean c {}) (let [{} (meaning/end! c)] (meaning/closure! c {} {} (meaning-name {}) (len {}))))"
-            f fnode ps f inner name kind slot ps f made made inner name ps)))
+    (format a "(let [{} {} {} (meaning/params {}) {} (do (meaning/begin! c {} (meaning-name {}) {} {} (slice {})) (meaning/current c))] (mean c {}) (let [{} (meaning/end! c)] (meaning/closure! c {} {} (meaning-name {}) (len {}))))"
+            f fnode ps f inner name name kind slot ps f made made inner name ps)))
 
 (defn constant! [(g (mut Gen)) (n Node)] (-> String)
   (let [a (expansion-allocator) what (tree/child n 0) m (load (.m g))]
@@ -312,7 +312,7 @@
             (format! (mut out) "\n    (let [(mut b) (meaning/bindings)] (when (meaning/fits-top? {} at kids (mut b)) (return-from :meant {})))"
                      pattern (expr! (mut g) (tree/child e 1))))))
       (format! (mut out) "\n    (meaning/no-meaning at {})))\n" (quoted t)))
-    (push-str! (mut out) "(defn mean [(c (ptr meaning/Compiling)) (n meaning/Node)] (-> i64)\n  (let [t (meaning/tag n)]\n    (cond")
+    (push-str! (mut out) "(defn mean [(c (ptr meaning/Compiling)) (n meaning/Node)] (-> i64)\n  (let [t (meaning/tag n) was (meaning/at! c n) r\n    (cond")
     (for [t tags] (format! (mut out) "\n      (= t {}) (mean-{} c n (slice (meaning/children n)))" (quoted t) t))
-    (push-str! (mut out) "\n      :else (meaning/no-meaning n t))))\n")
+    (push-str! (mut out) "\n      :else (meaning/no-meaning n t))]\n    (meaning/at-back! c was)\n    r))\n")
     (finish! (mut out))))

@@ -1,0 +1,62 @@
+;;; The frames of the program's compiled functions, from the innermost out: for what a program
+;;; that fails says of where it was, and for what a collector finds in them.
+;;;
+;;; Compiled code calls the runtime through a door (jit/code.coil `door!`), which gives the runtime
+;;; the address of its frame record first: `from!` keeps it while the runtime has control, and
+;;; `back!` lets it go. Where the runtime runs compiled code again, the frames of what called it are
+;;; said to come next (`entering!`).
+(module stogir-runtime.engine.frames)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.var" :use [var-static])
+(import "native-backend.jit.code" :as code)
+(import "native-backend.jit.stack" :as stack)
+
+;;; A function's code, and for each of its mapped calls, which instruction of its IR it is of.
+(defstruct Known [(code (ptr code/Made)) (function i64) (sites (ArrayList i64))])
+(defstruct Frames [(started bool) (records (ArrayList u64)) (stack stack/Stack) (codes code/Codes) (known (ArrayList Known))])
+(def the-frames (var-static Frames (zeroed Frames)))
+(defn frames [] (-> (ptr Frames))
+  (let [f (field the-frames cell)]
+    (when (not (.started f))
+      (set! (.records f) (ArrayList::new [u64] (malloc-allocator)))
+      (set! (.stack f) (stack/stack))
+      (set! (.codes f) (code/codes))
+      (set! (.known f) (ArrayList::new [Known] (malloc-allocator)))
+      (set! (.started f) true))
+    f))
+
+;;; Code that is made, which stays as long as the program: `function` is the word the program has
+;;; for it (engine/program.coil).
+(defn made! [(c (ptr code/Made)) (function i64) (sites (ArrayList i64))] (-> void)
+  (let [f (frames)]
+    (code/add! (field f codes) c)
+    (push! (field f known) (Known :code c :function function :sites sites))))
+(defn known [(c (ptr code/Made))] (-> Known)
+  (let [(mut found) -1 f (frames)]
+    (for [i (range 0 (len (.known f)))] (when (= (.code (get (.known f) i)) c) (set! found i)))
+    (when (< found 0) (panic "a frame is of code that is not known"))
+    (get (.known f) found)))
+
+(defn from! [(record u64)] (-> void) (push! (field (frames) records) record))
+(defn back! [] (-> void) (pop! (field (frames) records)) (do))
+;;; The record of the runtime's innermost call from compiled code, or 0 where there is none.
+(defn record [] (-> u64) (let [f (frames)] (if (= (len (.records f)) 0) (: 0 u64) (get (.records f) (- (len (.records f)) 1)))))
+
+;;; Around compiled code that the runtime runs, while it has control from `record`.
+(defn entering! [] (-> bool)
+  (let [r (record)] (if (= r (: 0 u64)) false (do (stack/enter! (field (frames) stack) r) true))))
+(defn entered! [(was bool)] (-> void) (when was (stack/back! (field (frames) stack))))
+
+;;; Each frame of compiled code, from the innermost out: the word of its function, and the
+;;; instruction of its IR it is in the middle of.
+(defstruct Frame [(function i64) (instruction i64)])
+(defn all [] (-> (ArrayList Frame))
+  (let [f (frames) (mut out) (ArrayList::new [Frame] (malloc-allocator)) r (record)]
+    (when (!= r (: 0 u64))
+      (let [(mut w) (stack/walk (field f codes) (field f stack) r)]
+        (while (stack/next! (mut w))
+          (let [k (known (.code w)) s (code/site-of (.code w) (.frame w)) n (cast i64 (.site s))]
+            (when (>= n (len (.sites k))) (panic "a frame is in a call that the compiler did not say of"))
+            (push! (mut out) (Frame :function (.function k) :instruction (get (.sites k) n)))))))
+    out))

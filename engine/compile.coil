@@ -29,11 +29,16 @@
 
 ;;; What compiles, for one thread: the language, and the symbols of what its code calls.
 (defstruct Compiler [(language Language) (maker (ptr code/Maker)) (runtime (ArrayList u32)) (operate u32)])
+;;; Each is called through a door (engine/frames.coil), which is what the symbol is of.
 (defn compiler [(l Language)] (-> Compiler)
-  (let [m (code/maker) (mut runtime) (ArrayList::new [u32] (malloc-allocator)) called (.called l)]
+  (let [m (code/maker) (mut runtime) (ArrayList::new [u32] (malloc-allocator)) called (.called l) counts (.counts l)]
     (for [i (range 0 (.calls l))]
-      (push! (mut runtime) (code/name! m (format (malloc-allocator) "runtime-{}" i) (p/cast u64 (called i)))))
-    (Compiler :language l :maker m :runtime runtime :operate (code/name! m "operate" (p/cast u64 (p/cast (ptr i8) (.operate l)))))))
+      (push! (mut runtime) (door! m (format (malloc-allocator) "runtime-{}" i) (p/cast u64 (called i)) (counts i))))
+    (Compiler :language l :maker m :runtime runtime :operate (door! m "operate" (p/cast u64 (p/cast (ptr i8) (.operate l))) 4))))
+(defn door! [(m (ptr code/Maker)) (name String) (address u64) (count i64)] (-> u32)
+  (let [to (code/name! m (format (malloc-allocator) "{}-entered" name) address)
+        door (code/door! m to count)]
+    (code/name! m name (.at door))))
 
 (defstruct Compile [(b (ptr build/Builder)) (c (ptr Compiler)) (f ir/Function) (places (ArrayList u32)) (blocks (ArrayList u32)) (level i64)])
 ;;; Whether operand `j` of operation `operation` is fixed: a word in the instruction.
@@ -81,11 +86,15 @@
       :else (panic "{}: instruction {} is of no kind" (.name (.f k)) pc))
     (not (or (= o ir/BRANCH) (or (= o ir/JUMP) (= o ir/RETURN))))))
 
-(defn compile! [(c (ptr Compiler)) (g ir/Function) (level i64)] (-> code/Made)
+;;; The code, and for each of its mapped calls, the instruction it is of.
+(defstruct Made [(code code/Made) (sites (ArrayList i64))])
+(defn compile! [(c (ptr Compiler)) (g ir/Function) (level i64)] (-> Made)
   (ir/check g)
   (let [heap (malloc-allocator) (mut func) (cir/Func::new) f (p/cast (ptr cir/Func) (mut func))
         maps (code/mapping! (.maker c) f level)
-        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps)
+        (mut sites) (ArrayList::new [i64] heap)
+        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps
+                                     :now -1 :sites (p/cast (ptr (ArrayList i64)) (mut sites)))
         (mut k) (Compile :b (p/cast (ptr build/Builder) (mut builder)) :c c :f g :places (ArrayList::new [u32] heap)
                          :blocks (ArrayList::new [u32] heap) :level level)
         kp (p/cast (ptr Compile) (mut k))]
@@ -99,6 +108,7 @@
     (cir/br! f (get (.blocks k) 0))
     (for [pc (range 0 (ir/here g))]
       (build/at! (.b k) (get (.blocks k) pc))
+      (set! (.now (.b k)) pc)
       (when (instruction! kp pc) (cir/br! f (get (.blocks k) (+ pc 1)))))
     (cir/finish! f)
     (cir-maps/params! maps)
@@ -107,8 +117,8 @@
       (cir/func-free! f)
       (free! (mut (.places k)))
       (free! (mut (.blocks k)))
-      made)))
+      (Made :code made :sites sites))))
 
 ;;; What the code gives for these words.
-(defn run [(made code/Made) (words (ptr i64))] (-> i64)
-  (let [go (p/cast (fnptr (cc/NativeCc::C) [(ptr i64)] i64) (p/cast (ptr u8) (.at made)))] (go words)))
+(defn run [(made Made) (words (ptr i64))] (-> i64)
+  (let [go (p/cast (fnptr (cc/NativeCc::C) [(ptr i64)] i64) (p/cast (ptr u8) (.at (.code made))))] (go words)))

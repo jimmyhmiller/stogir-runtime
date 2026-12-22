@@ -2,11 +2,21 @@
 (module stogir-runtime.engine.fail)
 (import "coil.primitive" :as p)
 (import "coil.cc" :as cc)
+(import "coil.var" :use [var-static])
 (import "stogir-runtime.engine.heap" :as heap)
 (import "stogir-runtime.engine.text" :as text)
+
+;;; What the language says a program that fails says besides its message, and the status it ends with.
+(defstruct Failing [(said bool) (trace (fnptr (cc/NativeCc::C) [] void)) (status i32)])
+(def the-failing (var-static Failing (zeroed Failing)))
+(defn failing! [(trace (fnptr (cc/NativeCc::C) [] void)) (status i64)] (-> void)
+  (let [f (field the-failing cell)] (set! (.said f) true) (set! (.trace f) trace) (set! (.status f) (cast i32 status))))
 
 (extern exit :cc (cc/NativeCc::C) [i32] (-> void))
 (defn stop! [(message heap/Bytes)] (-> never)
   (text/print-to! (: 2 i32) (text/join message (text/of "\n")))
-  (exit (: 70 i32))
+  (let [f (field the-failing cell)]
+    (if (.said f)
+        (let [trace (.trace f)] (trace) (exit (.status f)))
+        (exit (: 70 i32))))
   (unreachable))
