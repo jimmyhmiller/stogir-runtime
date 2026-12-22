@@ -3,7 +3,13 @@
 # them, and lox/ a language.
 [package]
 name = "stogir-runtime"
-source-roots = ["lang", "engine", "tools"]
+source-roots = ["lang", "engine", "tools", "tests"]
 
 [dependencies]
 native-backend = { path = "../coil-stogir-declarative/.worktrees/stogir-runtime" }
+
+[readers]
+".language" = "stogir-runtime.lang.reader/reader"
+
+[modules]
+"library" = "tests/library.language"

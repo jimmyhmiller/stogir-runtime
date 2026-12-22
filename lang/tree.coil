@@ -1,0 +1,76 @@
+;;; A description as it is read: its files, each as the tree its notation's grammar makes of
+;;; it, and errors that say where in which file. Compile-time only.
+(module stogir-runtime.lang.tree)
+(import "coil.primitive" :as primitive)
+(import "coil.meta" :use [expansion-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.fs" :as fs)
+(import "coil.string" :as str :use [format])
+(import "coil.result" :use [Ok Err])
+(import "coil.langkit.peg" :as peg)
+(import "coil.langkit.source" :as source :use [Span Diagnostic])
+
+(defstruct File [(path String) (text String) (tree peg/Tree)])
+
+;;; A node of a file: all that is needed to look into it, or to complain of it.
+(defstruct Node [(file (ptr File)) (id i64)])
+
+(defn directory [(path String)] (-> String)
+  (let [(mut cut) -1]
+    (for [i (range 0 (len path))] (when (= (get path i) #\/) (set! cut i)))
+    (if (< cut 0) "." (sub path 0 cut))))
+(defn beside [(path String) (name String)] (-> String) (format (expansion-allocator) "{}/{}" (directory path) name))
+
+(defn stop [(file File) (span Span) (message String)] (-> never)
+  (primitive/error (source/render (expansion-allocator) (.path file) (.text file) (Diagnostic :span span :message message)))
+  (unreachable))
+;;; Ends the build with what is wrong at `n`.
+(defn fail [(n Node) (message String)] (-> never) (stop (load (.file n)) (span-of n) message))
+
+(defn load-text [(path String) (from String)] (-> String)
+  (match (fs/read-text (expansion-allocator) path)
+    (Ok [text] text)
+    (Err [_] (do (primitive/error (format (expansion-allocator) "{}: cannot read {}" from path)) (unreachable)))))
+
+(defn parse [(path String) (text String) (grammar peg/Grammar)] (-> Node)
+  (match (peg/parse grammar text (expansion-allocator))
+    (Ok [tree] (Node :file (alloc-file path text tree) :id 1))
+    (Err [d] (stop (File :path path :text text :tree (peg/Tree :nodes (ArrayList::new [peg/Node] (expansion-allocator)))) (.span d) (.message d)))))
+(defn alloc-file [(path String) (text String) (tree peg/Tree)] (-> (ptr File))
+  (let [(mut files) (ArrayList::new [File] (expansion-allocator))]
+    (push! (mut files) (File :path path :text text :tree tree))
+    (elem (mut files) 0)))
+
+;;; ---- looking into a node ---------------------------------------------------------------
+(defn node-of [(n Node)] (-> peg/Node) (get (.nodes (.tree (.file n))) (.id n)))
+(defn span-of [(n Node)] (-> Span) (.span (node-of n)))
+(defn tag [(n Node)] (-> String) (.tag (node-of n)))
+(defn tag? [(n Node) (name String)] (-> bool) (= (tag n) name))
+
+;;; All that was written there.
+(defn raw [(n Node)] (-> String) (let [span (span-of n)] (sub (.text (.file n)) (.lo span) (.hi span))))
+;;; The same without the space after it.
+(defn text [(n Node)] (-> String)
+  (let [span (span-of n) all (.text (.file n)) (mut hi) (.hi span)]
+    (while (and (> hi (.lo span)) (<= (get all (- hi 1)) #\space)) (set! hi (- hi 1)))
+    (sub all (.lo span) hi)))
+
+(defn children [(n Node)] (-> (ArrayList Node))
+  (let [(mut out) (ArrayList::new [Node] (expansion-allocator))]
+    (for [id (peg/children (.tree (.file n)) (.id n) (expansion-allocator))] (push! (mut out) (Node :file (.file n) :id id)))
+    out))
+(defn child [(n Node) (i i64)] (-> Node)
+  (match (peg/child-at (.tree (.file n)) (.id n) i)
+    (Some [id] (Node :file (.file n) :id id))
+    (None [] (fail n (format (expansion-allocator) "the compiler expects a part {} of this {}" i (tag n))))))
+(defn count-of [(n Node)] (-> i64) (peg/child-count (.tree (.file n)) (.id n)))
+;;; The first child with a tag, if there is one.
+(defn part [(n Node) (name String)] (-> (Option Node))
+  (let [(mut found) (None [Node])]
+    (for [c (children n)] (when (and (none? found) (tag? c name)) (set! found (Some c))))
+    found))
+(defn none? [(o (Option Node))] (-> bool) (match o (None [] true) (Some [_] false)))
+(defn has? [(n Node) (name String)] (-> bool) (not (none? (part n name))))
+(defn needed [(n Node) (name String)] (-> Node)
+  (match (part n name) (Some [c] c) (None [] (fail n (format (expansion-allocator) "this {} has no {}" (tag n) name)))))
+(defn name-of [(n Node)] (-> String) (text (needed n "name")))

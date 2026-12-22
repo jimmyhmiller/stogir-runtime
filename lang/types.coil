@@ -1,0 +1,58 @@
+;;; Of types: whether they are one, what fits where, how many words one takes, what the collector
+;;; is to do with it, and what it is in Coil.
+(module stogir-runtime.lang.types)
+(import "coil.meta" :use [expansion-allocator])
+(import "coil.string" :use [format])
+(import "stogir-runtime.lang.tree" :as tree)
+(import "stogir-runtime.lang.model" :as model :use [Type Model])
+
+(defn same? [(a Type) (b Type)] (-> bool)
+  (match a
+    (Type::Nothing [] (match b (Type::Nothing [] true) (_ false)))
+    (Type::Int [] (match b (Type::Int [] true) (_ false)))
+    (Type::Float [] (match b (Type::Float [] true) (_ false)))
+    (Type::Truth [] (match b (Type::Truth [] true) (_ false)))
+    (Type::Bytes [] (match b (Type::Bytes [] true) (_ false)))
+    (Type::Code [] (match b (Type::Code [] true) (_ false)))
+    (Type::Any [] (match b (Type::Any [] true) (_ false)))
+    (Type::Object [i] (match b (Type::Object [j] (= i j)) (_ false)))
+    (Type::Constant [i] (match b (Type::Constant [j] (= i j)) (_ false)))
+    (Type::Maybe [x] (match b (Type::Maybe [y] (same? (load x) (load y))) (_ false)))
+    (Type::Many [x] (match b (Type::Many [y] (same? (load x) (load y))) (_ false)))))
+
+(defn text [(m Model) (t Type)] (-> String)
+  (match t
+    (Type::Nothing [] "nothing") (Type::Int [] "Int") (Type::Float [] "Float") (Type::Truth [] "Truth")
+    (Type::Bytes [] "Bytes") (Type::Code [] "Code") (Type::Any [] (.value m))
+    (Type::Object [i] (.name (get (.objects m) i)))
+    (Type::Constant [i] (get (.constants m) i))
+    (Type::Maybe [of] (format (expansion-allocator) "{}?" (text m (load of))))
+    (Type::Many [of] (format (expansion-allocator) "[{}]" (text m (load of))))))
+
+;;; What it is in Coil.
+(defn coil [(t Type)] (-> String)
+  (match t
+    (Type::Nothing [] "void") (Type::Int [] "i64") (Type::Float [] "f64") (Type::Truth [] "bool")
+    (Type::Bytes [] "heap/Bytes") (Type::Code [] "i64") (Type::Any [] "i64") (Type::Constant [_] "i64")
+    (Type::Object [_] "(ptr heap/Object)")
+    (Type::Maybe [of] (coil (load of)))
+    (Type::Many [_] "heap/Buffer")))
+
+(defn words [(t Type)] (-> i64) (match t (Type::Bytes [] 2) (Type::Many [_] 2) (_ 1)))
+
+;;; An object, or none: a word that is an address.
+(defn reference? [(t Type)] (-> bool)
+  (match t (Type::Object [_] true) (Type::Maybe [of] (match (load of) (Type::Object [_] true) (_ false))) (_ false)))
+
+;;; What the collector does with it, as engine/heap.coil numbers that.
+(defn collected [(t Type)] (-> String)
+  (cond (reference? t) "heap/REFERENCE"
+        :else (match t
+                (Type::Any [] "heap/VALUE") (Type::Maybe [_] "heap/VALUE")
+                (Type::Bytes [] "heap/TEXT")
+                (Type::Many [of] (if (reference? (load of)) "heap/REFERENCES" "heap/VALUES"))
+                (_ "heap/PLAIN"))))
+;;; What a place for it holds before anything is there.
+(defn empty [(t Type)] (-> String) (if (reference? t) "0" "heap/ABSENT"))
+;;; None, as a Coil expression of the type's own.
+(defn empty-value [(t Type)] (-> String) (if (reference? t) "(heap/no-object)" "heap/ABSENT"))

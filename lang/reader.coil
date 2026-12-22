@@ -1,0 +1,65 @@
+;;; Reads a `.language` file, with the files it uses, as the Coil module of a whole runtime.
+(module stogir-runtime.lang.reader)
+(import "coil.primitive" :as primitive)
+(import "coil.meta" :use [expansion-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.readers" :as readers)
+(import "coil.result" :use [Ok Err])
+(import "coil.string" :use [format format! StringBuilder])
+(import "coil.langkit.grammar" :as grammar)
+(import "coil.langkit.peg" :as peg)
+(import "stogir-runtime.lang.tree" :as tree :use [Node])
+(import "stogir-runtime.lang.model" :as model :use [list])
+(import "stogir-runtime.lang.types" :as types)
+(import "stogir-runtime.lang.run" :as run)
+
+(const NOTATION (include-str "runtime.syntax"))
+
+(defstruct ReadLanguage [])
+(impl readers/Reader ReadLanguage
+  (read [(self ReadLanguage) (input readers/Input)] (-> readers/Read)
+    (readers/read-all input (read-language (.context input)))))
+(const reader (ReadLanguage))
+
+(defn notation [] (-> peg/Grammar)
+  (match (grammar/read NOTATION (expansion-allocator))
+    (Ok [g] g)
+    (Err [d] (do (primitive/error (.message d)) (unreachable)))))
+
+;;; The file and those it uses, each once.
+(defn gather! [(path String) (text String) (g peg/Grammar) (files (mut (ArrayList Node)))] (-> void)
+  (let [root (tree/parse path text g)]
+    (push! (mut files) root)
+    (for [item (tree/children root)]
+      (when (tree/tag? item "use")
+        (let [name (tree/beside path (tree/text (tree/child item 0))) (mut known) false]
+          (for [f files] (when (= (.path (.file f)) name) (set! known true)))
+          (when (not known) (gather! name (tree/load-text name path) g (mut files))))))))
+
+(defn read-language [(context Code)] (-> Code)
+  (let [text (module-text (primitive/code-str (get context 1)) (primitive/code-str (get context 2)))]
+    (primitive/code-read text `(reader-config))))
+
+(defn module-text [(path String) (text String)] (-> String)
+  (let [a (expansion-allocator) (mut files) (list [Node]) (mut out) (StringBuilder::new a)]
+    (gather! path text (notation) (mut files))
+    (let [(mut m) (model/of-files files)]
+      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n")
+      (kinds! (mut out) m)
+      (for [f (.functions m)] (push-str! (mut out) (run/function-text (mut m) f)))
+      (finish! (mut out)))))
+
+;;; What each kind of object is made of, for the collector.
+(defn kinds! [(out (mut StringBuilder)) (m model/Model)] (-> void)
+  (for [i (range 0 (len (.objects m)))]
+    (format! (mut out) "(def words-{} [" i)
+    (for [f (.fields (get (.objects m) i))]
+      (format! (mut out) " {}" (types/collected (.type f)))
+      (when (= (types/words (.type f)) 2) (push-str! (mut out) " heap/REST")))
+    (push-str! (mut out) " heap/PLAIN])\n"))
+  (push-str! (mut out) "(defn describe-kinds! [(to (ptr heap/Kind))] (-> void)")
+  (for [i (range 0 (len (.objects m)))]
+    (let [o (get (.objects m) i) (mut words) 0]
+      (for [f (.fields o)] (set! words (+ words (types/words (.type f)))))
+      (format! (mut out) "\n  (store! (p/index to {}) (heap/Kind :name \"{}\" :words {} :what (p/cast (ptr i64) words-{})))" i (.name o) words i)))
+  (format! (mut out) ")\n(const KINDS {})\n" (len (.objects m))))

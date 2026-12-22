@@ -1,0 +1,142 @@
+;;; What a description says there is: its value, objects, functions and operations, by name,
+;;; with each name given once and each type a known one. The rest of the compiler asks here.
+(module stogir-runtime.lang.model)
+(import "coil.meta" :use [expansion-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.string" :use [format])
+(import "stogir-runtime.lang.tree" :as tree :use [Node])
+
+;;; ---- types ---------------------------------------------------------------------------------
+;;; `Object` is one kind of object; `Constant` a variant of the value that is itself its only one.
+(defsum Type
+  (Nothing) (Int) (Float) (Truth) (Bytes) (Code) (Any)
+  (Object [(index i64)])
+  (Constant [(index i64)])
+  (Maybe [(of (ptr Type))])
+  (Many [(of (ptr Type))]))
+
+(defstruct Field [(name String) (type Type) (changes bool) (settled bool) (number i64) (at Node)])
+(defstruct Kind [(name String) (fields (ArrayList Field)) (at Node)])
+(defstruct Param [(name String) (type Type) (fixed bool) (rest bool)])
+;;; `pure`: what it gives depends on nothing that may change, so it can be remembered.
+(defstruct Function [(name String) (pure bool) (native bool) (params (ArrayList Param)) (gives Type) (body Node) (at Node)])
+(defstruct Operation [(name String) (params (ArrayList Param)) (cases (ArrayList Node)) (at Node)])
+
+(defstruct Model
+  [(value String) (number String)                 ; the value's name, and that of its floating-point variant
+   (constants (ArrayList String))
+   (objects (ArrayList Kind)) (functions (ArrayList Function)) (operations (ArrayList Operation))
+   (truth (Option Node)) (show (Option Node))
+   (fields i64)])                                 ; how many there are in all: each is a kind of memory of its own
+
+(defn list [T] [] (-> (ArrayList T)) (ArrayList::new [T] (expansion-allocator)))
+(defn new [] (-> Model)
+  (Model :value "" :number "" :constants (list [String]) :objects (list [Kind]) :functions (list [Function])
+         :operations (list [Operation]) :truth (None [Node]) :show (None [Node]) :fields 0))
+
+(defn object-named [(m Model) (name String)] (-> i64)
+  (let [(mut at) -1] (for [i (range 0 (len (.objects m)))] (when (= (.name (get (.objects m) i)) name) (set! at i))) at))
+(defn constant-named [(m Model) (name String)] (-> i64)
+  (let [(mut at) -1] (for [i (range 0 (len (.constants m)))] (when (= (get (.constants m) i) name) (set! at i))) at))
+(defn function-named [(m Model) (name String)] (-> i64)
+  (let [(mut at) -1] (for [i (range 0 (len (.functions m)))] (when (= (.name (get (.functions m) i)) name) (set! at i))) at))
+(defn operation-named [(m Model) (name String)] (-> i64)
+  (let [(mut at) -1] (for [i (range 0 (len (.operations m)))] (when (= (.name (get (.operations m) i)) name) (set! at i))) at))
+(defn field-named [(m Model) (object i64) (name String)] (-> i64)
+  (let [fields (.fields (get (.objects m) object)) (mut at) -1]
+    (for [i (range 0 (len fields))] (when (= (.name (get fields i)) name) (set! at i)))
+    at))
+
+(defn boxed-type [(t Type)] (-> (ptr Type))
+  (let [(mut one) (list [Type])] (push! (mut one) t) (elem (mut one) 0)))
+(defn type-of [(m Model) (n Node)] (-> Type)
+  (let [name (tree/text n)]
+    (cond (tree/tag? n "maybe") (Type::Maybe (boxed-type (type-of m (tree/child n 0))))
+          (tree/tag? n "many") (Type::Many (boxed-type (type-of m (tree/child n 0))))
+          (tree/tag? n "nothing") (Type::Nothing)
+          (= name "Int") (Type::Int)
+          (= name "Float") (Type::Float)
+          (= name "Truth") (Type::Truth)
+          (= name "Bytes") (Type::Bytes)
+          (or (= name "Code") (= name "NativeCode")) (Type::Code)
+          (= name (.value m)) (Type::Any)
+          (= name (.number m)) (Type::Float)
+          (>= (object-named m name) 0) (Type::Object (object-named m name))
+          (>= (constant-named m name) 0) (Type::Constant (constant-named m name))
+          :else (tree/fail n (format (expansion-allocator) "nothing is called {}" name)))))
+
+;;; ---- collecting ------------------------------------------------------------------------------
+;;; Names first, of every file; then what they are, which may name any of them.
+(defn names! [(m (mut Model)) (file Node)] (-> void)
+  (for [item (tree/children file)]
+    (cond
+      (tree/tag? item "value") (value! (mut m) item)
+      (tree/tag? item "object")
+        (do (when (>= (object-named m (tree/name-of item)) 0) (tree/fail item "there is an object of this name already"))
+            (push! (mut (.objects m)) (Kind :name (tree/name-of item) :fields (list [Field]) :at item)))
+      :else (do))))
+
+(defn value! [(m (mut Model)) (item Node)] (-> void)
+  (when (!= (.value m) "") (tree/fail item "a language has one value"))
+  (set! (.value m) (tree/name-of item))
+  (for [v (tree/children item)]
+    (cond (tree/tag? v "constant") (push! (mut (.constants m)) (tree/name-of v))
+          (tree/tag? v "boxed")
+            (do (when (or (!= (.number m) "") (!= (tree/text (tree/child v 1)) "Float")) (tree/fail v "a value can have one Float in it, and nothing else that is no object"))
+                (set! (.number m) (tree/name-of v)))
+          :else (do))))
+
+(defn meanings! [(m (mut Model)) (file Node)] (-> void)
+  (for [item (tree/children file)]
+    (cond
+      (tree/tag? item "object") (fields! (mut m) (object-named m (tree/name-of item)) item)
+      (or (tree/tag? item "pure") (tree/tag? item "fn")) (function! (mut m) item)
+      (tree/tag? item "native") (function! (mut m) item)
+      (tree/tag? item "op") (operation! (mut m) item)
+      (tree/tag? item "truth") (set! (.truth m) (Some item))
+      (tree/tag? item "show") (set! (.show m) (Some item))
+      :else (do))))
+
+(defn fields! [(m (mut Model)) (object i64) (item Node)] (-> void)
+  (for [f (tree/children item)]
+    (when (tree/tag? f "field")
+      (let [name (tree/name-of f) type (type-of m (tree/child f (- (tree/count-of f) 1))) number (.fields m)]
+        (when (>= (field-named m object name) 0) (tree/fail f "the object has a field of this name already"))
+        (push! (mut (.fields (elem (mut (.objects m)) object)))
+               (Field :name name :type type :changes (tree/has? f "changes") :settled (tree/has? f "settled") :number number :at f))
+        (set! (.fields m) (+ number 1))))))
+
+(defn params-of [(m Model) (n Node)] (-> (ArrayList Param))
+  (let [(mut out) (list [Param])]
+    (for [p (tree/children n)]
+      (let [name (tree/name-of p)]
+        (for [other out] (when (= (.name other) name) (tree/fail p "there is one of this name already")))
+        (when (and (> (len out) 0) (.rest (get out (- (len out) 1)))) (tree/fail p "nothing comes after the rest"))
+        (push! (mut out)
+               (Param :name name :fixed (tree/tag? p "fixed") :rest (tree/tag? p "rest")
+                      :type (if (> (tree/count-of p) 1) (type-of m (tree/child p 1)) (Type::Any))))))
+    out))
+
+(defn function! [(m (mut Model)) (item Node)] (-> void)
+  (let [name (tree/name-of item) gives (tree/part item "gives") last (tree/child item (- (tree/count-of item) 1))]
+    (when (>= (function-named m name) 0) (tree/fail item "there is a function of this name already"))
+    (push! (mut (.functions m))
+           (Function :name name :pure (tree/tag? item "pure") :native (tree/tag? item "native")
+                     :params (params-of m (tree/needed item "params"))
+                     :gives (cond (tree/tag? item "native") (Type::Any)
+                                  :else (match gives (Some [g] (if (> (tree/count-of g) 0) (type-of m (tree/child g 0)) (Type::Nothing))) (None [] (Type::Nothing))))
+                     :body last :at item))))
+
+(defn operation! [(m (mut Model)) (item Node)] (-> void)
+  (let [name (tree/name-of item)]
+    (when (>= (operation-named m name) 0) (tree/fail item "there is an operation of this name already"))
+    (push! (mut (.operations m))
+           (Operation :name name :params (params-of m (tree/needed item "operands")) :cases (tree/children (tree/needed item "cases")) :at item))))
+
+;;; The model of a description's files, in any order.
+(defn of-files [(files (ArrayList Node))] (-> Model)
+  (let [(mut m) (new)]
+    (for [f files] (names! (mut m) f))
+    (when (= (.value m) "") (tree/fail (get files 0) "nothing says what a value is (value NAME = …)"))
+    (for [f files] (meanings! (mut m) f))
+    m))

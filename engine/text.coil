@@ -1,0 +1,34 @@
+;;; Texts of a running program: bytes that nothing changes once they are made.
+(module stogir-runtime.engine.text)
+(import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
+(import "stogir-runtime.engine.heap" :as heap :use [Bytes])
+
+(extern memcpy :cc (cc/NativeCc::C) [(ptr u8) (ptr u8) i64] (-> (ptr u8)))
+(extern memcmp :cc (cc/NativeCc::C) [(ptr u8) (ptr u8) i64] (-> i32))
+(extern snprintf :cc (cc/NativeCc::C) [(ptr i8) i64 (ptr i8) ...] (-> i32))
+(extern write :cc (cc/NativeCc::C) [i32 (ptr u8) i64] (-> i64))
+
+(defn made [(at (ptr u8)) (length i64)] (-> Bytes) (Bytes :at at :length length))
+(defn room [(length i64)] (-> (ptr u8)) (p/cast (ptr u8) (heap/memory! length)))
+;;; What is written in the description itself: it stays where the program has it.
+(defn of [(s String)] (-> Bytes) (let [b (cast (slice u8) s)] (made (data b) (len b))))
+(defn join [(a Bytes) (b Bytes)] (-> Bytes)
+  (let [at (room (+ (.length a) (.length b)))]
+    (memcpy at (.at a) (.length a))
+    (memcpy (p/index at (.length a)) (.at b) (.length b))
+    (made at (+ (.length a) (.length b)))))
+(defn same? [(a Bytes) (b Bytes)] (-> bool)
+  (and (= (.length a) (.length b)) (= (memcmp (.at a) (.at b) (.length a)) (: 0 i32))))
+(defn as-string [(b Bytes)] (-> String) (cast String (slice::new (.at b) (.length b))))
+
+(defn int [(n i64)] (-> Bytes)
+  (let [at (room 24)] (made at (cast i64 (snprintf (p/cast (ptr i8) at) 24 c"%lld" n)))))
+(defn number [(x f64)] (-> Bytes)
+  (let [at (room 32)] (made at (cast i64 (snprintf (p/cast (ptr i8) at) 32 c"%g" x)))))
+(defn print! [(b Bytes)] (-> void)
+  (let [(mut done) 0]
+    (while (< done (.length b))
+      (let [n (write (: 1 i32) (p/index (.at b) done) (- (.length b) done))]
+        (when (<= n 0) (panic "the program's output cannot be written"))
+        (set! done (+ done n))))))

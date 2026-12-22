@@ -34,7 +34,7 @@ Test     = @within('within' Name) | @truth('truth' '(' Expr ')') | @same('same' 
 Declare  = @declare('declare' Variable1 (@after('=') | @before('then')) Expr ('else' Expr)?);
 Variable = @assigned('variable' Variable1 '=' Expr ('else' Expr)?) | @variable('variable' Variable1 ('else' Expr)?);
 Variable1 = @symbol(String) | @symbol(Name);
-Closure  = @closure('closure' Name 'of' Name @within(('as' Name)?) ('with' @slot(String))?);
+Closure  = @closure('closure' Name 'of' Variable1 @within(('as' Name)?) ('with' @slot(String))?);
 Constant = @constant('constant' (@number('number' '(' Name ')') | @object('new' Name '{' Name ':' Name '}')));
 
 String   = ["] @string(([^"\\\n] | "\\" .)*) ["] Space;

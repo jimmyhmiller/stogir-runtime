@@ -1,0 +1,108 @@
+;;; What every language's objects are in memory. An object is a header and then words, two for a
+;;; buffer or for bytes, so that where a field is follows from the fields before it: compiled
+;;; code, the runtime and the collector all go by the same description of a kind, which the
+;;; language's own module has (`Kind`). Nothing moves.
+(module stogir-runtime.engine.heap)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
+(import "coil.math" :use [min max])
+(import "coil.var" :use [var-static])
+
+(extern malloc :cc (cc/NativeCc::C) [i64] (-> (ptr i8)))
+
+(defstruct Object [(kind i32) (marked bool) (next (ptr Object))])
+(defstruct Buffer [(at (ptr i64)) (room i64)])
+(defstruct Bytes [(at (ptr u8)) (length i64)])
+
+;;; A value is a number, one of the language's constants, or an object, in 64 bits: what is no
+;;; number is a NaN that no arithmetic makes. ABSENT is none of them, for a place without a value.
+(const TAGS 0x7ffc000000000000)
+(const OBJECT -1125899906842624)        ; 0xfffc000000000000: the tags, and the sign
+(const ABSENT 0x7ffc000000000001)
+(const CONSTANTS 0x7ffc000000000002)    ; the language's first constant, and on from there
+
+(defn bits [(x f64)] (-> i64) (let [(mut y) x] (load (p/cast (ptr i64) (mut y)))))
+(defn number [(v i64)] (-> f64) (let [(mut y) v] (load (p/cast (ptr f64) (mut y)))))
+(defn number? [(v i64)] (-> bool) (!= (& v TAGS) TAGS))
+(defn object? [(v i64)] (-> bool) (= (& v OBJECT) OBJECT))
+(defn object [(v i64)] (-> (ptr Object)) (p/cast (ptr Object) (- v OBJECT)))
+(defn value [(o (ptr Object))] (-> i64) (| (p/cast i64 o) OBJECT))
+(defn kind? [(v i64) (kind i64)] (-> bool) (and (object? v) (= (cast i64 (.kind (object v))) kind)))
+(defn no-object [] (-> (ptr Object)) (p/cast (ptr Object) 0))
+(defn none? [(o (ptr Object))] (-> bool) (= (p/cast i64 o) 0))
+(defn same? [(a (ptr Object)) (b (ptr Object))] (-> bool) (= (p/cast i64 a) (p/cast i64 b)))
+
+;;; The object that has to be there, or of that kind: a description that is wrong about it ends the program.
+(defn there [(o (ptr Object))] (-> (ptr Object)) (when (none? o) (panic "an object that a description relies on is not there")) o)
+(defn present [(v i64)] (-> i64) (when (= v ABSENT) (panic "a value that a description relies on is not there")) v)
+(defn as-kind [(v i64) (kind i64)] (-> (ptr Object))
+  (when (not (kind? v kind)) (panic "a value is not of the kind that a description relies on"))
+  (object v))
+
+;;; The same of a number.
+(defn as-number [(v i64)] (-> f64)
+  (when (not (number? v)) (panic "a value is not the number that a description relies on"))
+  (number v))
+
+;;; ---- fields --------------------------------------------------------------------------------
+(const HEADER 16)
+(defn word [T] [(o (ptr Object)) (at i64)] (-> (ptr T)) (p/cast (ptr T) (p/index (p/cast (ptr i8) o) (+ HEADER (* 8 at)))))
+(defn slot [(b Buffer) (i i64)] (-> (ptr i64))
+  (when (or (< i 0) (>= i (.room b))) (panic "a description looks at place {} of {}" i (.room b)))
+  (p/index (.at b) i))
+
+;;; The same place, where it holds an object or none.
+(defn as-references [(at (ptr i64))] (-> (ptr (ptr Object))) (p/cast (ptr (ptr Object)) at))
+
+;;; ---- making and collecting ---------------------------------------------------------------------
+;;; What a word of an object is, to the collector.
+(const PLAIN 0)
+(const REFERENCE 1)      ; an object, or none
+(const VALUE 2)
+(const REFERENCES 3)     ; a buffer of those, which is two words
+(const VALUES 4)
+(const TEXT 5)           ; bytes, two words
+(const REST 6)           ; the second word of one of those
+(defstruct Kind [(name String) (words i64) (what (ptr i64))])
+
+(defstruct Heap
+  [(kinds (ptr Kind)) (all (ptr Object)) (used i64) (limit i64) (stress bool)
+   (grey (ArrayList (ptr Object))) (held (ArrayList (ptr Object)))
+   ; Marks what the program has in its hands: frames, and what compiled code names.
+   (roots u64)])
+(def the-heap (var-static Heap (zeroed Heap)))
+(defn heap [] (-> (ptr Heap)) (field the-heap cell))
+
+(defn start! [(kinds (ptr Kind))] (-> void)
+  (let [h (heap) a (malloc-allocator)]
+    (set! (.kinds h) kinds)
+    (set! (.limit h) 1048576)
+    (set! (.grey h) (ArrayList::new [(ptr Object)] a))
+    (set! (.held h) (ArrayList::new [(ptr Object)] a))))
+
+(defn memory! [(size i64)] (-> (ptr i8))
+  (let [at (malloc (max size 1))]
+    (when (= (p/cast i64 at) 0) (panic "there is no memory left"))
+    (set! (.used (heap)) (+ (.used (heap)) size))
+    at))
+
+(defn make! [(kind i64)] (-> (ptr Object))
+  (let [h (heap) size (+ HEADER (* 8 (.words (load (p/index (.kinds h) kind)))))
+        o (p/cast (ptr Object) (memory! size))]
+    (set! (.kind o) (cast i32 kind))
+    (set! (.marked o) false)
+    (set! (.next o) (.all h))
+    (set! (.all h) o)
+    o))
+
+(defn buffer! [(room i64) (fill i64)] (-> Buffer)
+  (let [at (p/cast (ptr i64) (memory! (* 8 room)))]
+    (for [i (range 0 room)] (store! (p/index at i) fill))
+    (Buffer :at at :room room)))
+;;; As `b`, with more room. The old one is let go with whoever had it.
+(defn grown! [(b Buffer) (room i64) (fill i64)] (-> Buffer)
+  (let [new (buffer! room fill)]
+    (for [i (range 0 (min room (.room b)))] (store! (p/index (.at new) i) (load (p/index (.at b) i))))
+    new))

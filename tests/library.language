@@ -1,0 +1,37 @@
+# Tables and shapes used from the notation itself, for tests/library.coil to run.
+language library
+use "../std/table.rt"
+use "../std/shapes.rt"
+
+value Value = Number: Float | Nil | object
+object Name  { bytes: Bytes, hash: Int }
+object Owner { name: Name }
+
+fn a_name(i: Int): Name = new Name { bytes: "n{i}", hash: i * 7 }
+fn a_table(): Table = new Table { count: 0, names: array [Name?; 0], values: array [Value; 0] }
+
+# How many of `n` names are found with the number they were put with, after half were put again.
+fn tables(n: Int): Int {
+  let t = a_table()
+  let names = array [Name?; n]
+  for i in 0 .. n { names[i] = a_name(i); put(t, names[i], number_of(i)) }
+  for i in 0 .. n / 2 { put(t, names[i], number_of(i + 1)) }
+  let right = 0
+  for i in 0 .. n {
+    let got = find(t, names[i])
+    if got is Number and got == number_of(if i < n / 2 { i + 1 } else { i }) { right = right + 1 }
+  }
+  if find(t, a_name(3)) is none and t.count == n { right } else { 0 - 1 }
+}
+pure number_of(i: Int): Value { let x = 0.5; for k in 0 .. i { x = x + 1.0 } x }
+
+# Two objects with the same fields in one order have one shape; in another they have not.
+fn shapes(): Bytes {
+  let s = new Shape { owner: new Owner { name: a_name(0) }, before: none, name: none, count: 0, after: array [Shape?; 0], ways: 0 }
+  let a = a_name(1)
+  let b = a_name(2)
+  let ab = with(with(s, a), b)
+  let again = with(with(s, a), b)
+  let ba = with(with(s, b), a)
+  "{if ab == again { "one" } else { "two" }} {if ab == ba { "one" } else { "two" }} {place(ab, a)}{place(ab, b)} {place(ba, a)} {place(s, a)}"
+}

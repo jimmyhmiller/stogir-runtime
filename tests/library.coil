@@ -1,0 +1,19 @@
+(module stogir-runtime.tests.library)
+(import "coil.primitive" :as p)
+(import "stogir-runtime.engine.heap" :as heap)
+(import "stogir-runtime.engine.text" :as text)
+(import "library" :as library)
+
+(defn begin! [] (-> void)
+  (let [kinds (p/cast (ptr heap/Kind) (heap/malloc (* library/KINDS (sizeof heap/Kind))))]
+    (library/describe-kinds! kinds)
+    (heap/start! kinds)))
+
+(deftest tables-keep-what-is-put
+  (begin!)
+  (for [n [4 5 100 5000]] (assert (= (library/fn-tables n) n))))
+(deftest shapes-are-shared
+  (begin!)
+  (let [is (text/as-string (library/fn-shapes))]
+    (println "{}" is)
+    (assert (= is "one two 01 1 -1"))))
