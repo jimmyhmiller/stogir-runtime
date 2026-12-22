@@ -1,0 +1,29 @@
+# What calling does: functions, classes, bound methods and natives, and methods by name. What
+# `per` names is remembered where the operation is in the program, with all that was found out of it.
+
+op Call(f, args...)
+  | f: Closure, per to = f.function, to.arity == args.count => enter f(f, args...)
+  | f: Class, per c = f, init = find(c.methods, name "init"), init is Closure, init.function.arity == args.count
+      => enter init(instance(c), args...)
+  | f: Class, per c = f, find(c.methods, name "init") is none, args.count == 0 => instance(c)
+  | f: Bound, f.method.function.arity == args.count => enter f.method(f.receiver, args...)
+  | f: Native => f.code(args...)
+  | f: Closure => error arity(f.function.arity, args.count)
+  | f: Bound   => error arity(f.method.function.arity, args.count)
+  | f: Class   => error arity(if find(f.methods, name "init") is Closure { find(f.methods, name "init").function.arity } else { 0 }, args.count)
+  | error "Can only call functions and classes."
+
+op Invoke(o, const m: Name, args...)
+  | o: Instance, per s = o.shape, at = place(s, m), at >= 0 => again Call(o.fields[at], args...)
+  | o: Instance, per s = o.shape, to = find(s.owner.methods, m), to is Closure, to.function.arity == args.count
+      => enter to(o, args...)
+  | o: Instance, to = find(o.shape.owner.methods, m), to is Closure => error arity(to.function.arity, args.count)
+  | o: Instance => error "Undefined property '{m}'."
+  | error "Only instances have methods."
+
+op InvokeSuper(super, const n: Name, this, args...)
+  | super: Class, per c = super, m = find(c.methods, n), m is Closure, m.function.arity == args.count => enter m(this, args...)
+  | super: Class, m = find(super.methods, n), m is Closure => error arity(m.function.arity, args.count)
+  | error "Undefined property '{n}'."
+
+fn arity(wanted: Int, given: Int): Bytes = "Expected {wanted} arguments but got {given}."

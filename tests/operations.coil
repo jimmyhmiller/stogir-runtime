@@ -1,6 +1,12 @@
 ;;; Every operation of tests/operations.language both ways, over a grid of values: done at once by
-;;; the runtime, and by code compiled from its cases (engine/build.coil), at both levels. Where a
-;;; case fits, both give the same; where none does, the compiled code finds none either.
+;;; the runtime, and by code compiled from its cases (engine/build.coil), at both levels.
+;;;
+;;; For each operation, and each choice of its fixed operands, one site: first the runtime does the
+;;; operation over the grid there, which remembers what keyed cases found; then code is compiled
+;;; for what the site remembers, and done over the grid again, beside the runtime once more. As an
+;;; operation may change what it is given, each of the three goes over a world of its own, made the
+;;; same way. Where the compiled code finds no case, or a key the site does not have, the runtime
+;;; does the operation in its place, as it would in a program.
 (module stogir-runtime.tests.operations)
 (import "coil.alloc" :use [malloc-allocator])
 (import "coil.arraylist" :use [ArrayList])
@@ -13,6 +19,7 @@
 (import "stogir-runtime.engine.heap" :as heap)
 (import "stogir-runtime.engine.text" :as text)
 (import "stogir-runtime.engine.build" :as build)
+(import "stogir-runtime.engine.site" :as site)
 (import "operations" :as ops)
 
 (defn begin! [] (-> void)
@@ -20,43 +27,76 @@
     (ops/describe-kinds! kinds)
     (heap/start! kinds)))
 
-;;; What compiled code gives where no case fits: no value, and none that an operation gives.
-(const NO-CASE 0x7ffc0000ffffffff)
+;;; What compiled code gives where it does not do the operation itself: no value, and none that an operation gives.
+(const MISSED 0x7ffc0000ffffffff)
 
-;;; ---- values -------------------------------------------------------------------------------------
+(defn list [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
+(defn op [(operation i64) (x (slice i64))] (-> i64) (ops/do-operation operation (site/none) x))
+(defn op1 [(operation i64) (a i64)] (-> i64) (let [(mut x) (list)] (push! (mut x) a) (op operation (slice x))))
+(defn op3 [(operation i64) (a i64) (c i64) (d i64)] (-> i64)
+  (let [(mut x) (list)] (push! (mut x) a) (push! (mut x) c) (push! (mut x) d) (op operation (slice x))))
+
+;;; ---- what there is once ----------------------------------------------------------------------------------
+(defn name [(s String) (hash i64)] (-> i64)
+  (let [o (heap/make! ops/kind-Name)] (store! (heap/word [heap/Bytes] o 0) (text/of s)) (store! (heap/word [i64] o 2) hash) (heap/value o)))
+(defn global [(n i64) (v i64)] (-> i64)
+  (let [o (heap/make! ops/kind-Global)] (store! (heap/word [(ptr heap/Object)] o 0) (heap/object n)) (store! (heap/word [i64] o 1) v) (heap/value o)))
+;;; What fixed operands are, the same objects in every world, as a program has them: names,
+;;; two classes, and globals, one without a value yet.
+(defstruct Once [(names (ArrayList i64)) (classes (ArrayList i64)) (globals (ArrayList i64))])
+(defn once [] (-> Once)
+  (let [(mut names) (list) (mut classes) (list)]
+    (push! (mut names) (name "x" 1))
+    (push! (mut names) (name "y" 2))
+    (push! (mut names) (name "init" 3))
+    (push! (mut classes) (op1 ops/operation-Class (name "C" 4)))
+    (push! (mut classes) (op1 ops/operation-Class (name "D" 5)))
+    (let [(mut globals) (list)]
+      (push! (mut globals) (global (get names 0) (heap/bits 7.0)))
+      (push! (mut globals) (global (get names 1) heap/ABSENT))
+      (Once :names names :classes classes :globals globals))))
+(defn fixed-of [(w Once) (kind i64)] (-> (ArrayList i64))
+  (cond (= kind ops/kind-Name) (.names w) (= kind ops/kind-Class) (.classes w) (= kind ops/kind-Global) (.globals w)
+        :else (panic "no fixed operand of kind {} is tried here" kind)))
+
+;;; ---- a world ---------------------------------------------------------------------------------------------
 (defn string [(s String)] (-> i64)
   (let [o (heap/make! ops/kind-String)] (store! (heap/word [heap/Bytes] o 0) (text/of s)) (heap/value o)))
-(defn name [(s String) (hash i64)] (-> (ptr heap/Object))
-  (let [o (heap/make! ops/kind-Name)] (store! (heap/word [heap/Bytes] o 0) (text/of s)) (store! (heap/word [i64] o 2) hash) o))
-(defn global [(n (ptr heap/Object)) (v i64)] (-> i64)
-  (let [o (heap/make! ops/kind-Global)] (store! (heap/word [(ptr heap/Object)] o 0) n) (store! (heap/word [i64] o 1) v) (heap/value o)))
+(defn instance [(c i64)] (-> i64) (heap/value (ops/fn-instance (heap/object c))))
+(defn set-field! [(o i64) (n i64) (v i64)] (-> void) (op3 ops/operation-SetField o n v) (do))
 
-;;; Values of every variant, numbers on both sides of each other, texts the same and not.
-(defn grid [] (-> (ArrayList i64))
-  (let [(mut all) (ArrayList::new [i64] (malloc-allocator))]
-    (for [x [0.0 -0.0 1.5 -2.0 3.0 1.0e300]] (push! (mut all) (heap/bits x)))
+;;; Values of every variant: numbers on both sides of each other, texts the same and not, instances
+;;; of no fields, of one, of two in either order, and of another class.
+(defn world [(w Once)] (-> (ArrayList i64))
+  (let [(mut all) (list) x (get (.names w) 0) y (get (.names w) 1) c (get (.classes w) 0) d (get (.classes w) 1)]
+    (for [n [0.0 -0.0 1.5 -2.0 1.0e300]] (push! (mut all) (heap/bits n)))
     (push! (mut all) (heap/bits (/ 0.0 0.0)))
-    (for [c [ops/constant-True ops/constant-False ops/constant-Nil]] (push! (mut all) c))
+    (for [k [ops/constant-True ops/constant-False ops/constant-Nil]] (push! (mut all) k))
     (push! (mut all) (string "ab"))
     (push! (mut all) (string "ab"))
     (push! (mut all) (string ""))
-    (push! (mut all) (heap/value (name "n" 1)))
-    all))
-;;; Globals, one without a value yet: given new for each use, as an operation may set one.
-(defn globals [(value i64)] (-> (ArrayList i64))
-  (let [(mut all) (ArrayList::new [i64] (malloc-allocator))]
-    (push! (mut all) (global (name "g" 2) value))
-    (push! (mut all) (global (name "h" 3) heap/ABSENT))
+    (push! (mut all) x)
+    (push! (mut all) c)
+    (push! (mut all) d)
+    (let [none (instance c) one (instance c) two (instance c) owt (instance c) other (instance d)]
+      (set-field! one x (heap/bits 1.0))
+      (set-field! two x (heap/bits 2.0))
+      (set-field! two y (heap/bits 3.0))
+      (set-field! owt y (heap/bits 4.0))
+      (set-field! owt x (heap/bits 5.0))
+      (set-field! other x one)
+      (for [i [none one two owt other]] (push! (mut all) i)))
     all))
 
-;;; Whether two results are the same: a number by its bits or as NaN, a new text by what it says.
+;;; Whether two results are the same: a number by its bits or as NaN, an object by its kind and what it shows.
 (defn same? [(a i64) (b i64)] (-> bool)
   (cond (= a b) true
         (and (heap/number? a) (heap/number? b)) (and (!= (heap/number a) (heap/number a)) (!= (heap/number b) (heap/number b)))
-        (and (heap/kind? a ops/kind-String) (heap/kind? b ops/kind-String)) (text/same? (ops/show a) (ops/show b))
+        (and (heap/object? a) (heap/object? b))
+          (and (= (.kind (heap/object a)) (.kind (heap/object b))) (text/same? (ops/show a) (ops/show b)))
         :else false))
 
-;;; ---- compiled ----------------------------------------------------------------------------------------
+;;; ---- compiled --------------------------------------------------------------------------------------------
 (defstruct Compiled [(maker (ptr code/Maker)) (runtime (ArrayList u32))])
 (defn compiled [] (-> Compiled)
   (let [m (code/maker) (mut runtime) (ArrayList::new [u32] (malloc-allocator))]
@@ -64,20 +104,23 @@
       (push! (mut runtime) (code/name! m (format (malloc-allocator) "body{}" i) (p/cast u64 (ops/called i)))))
     (Compiled :maker m :runtime runtime)))
 
-;;; Operation `operation` as its cases, each tried in turn, at `level`.
-(defn operation! [(c (ptr Compiled)) (operation i64) (level i64)] (-> code/Made)
+;;; The operation for what `s` remembers, with these fixed operands (the others are -1), at `level`:
+;;; a function of its other operands.
+(defn operation! [(c (ptr Compiled)) (operation i64) (fixed (slice i64)) (s (ptr i64)) (level i64)] (-> code/Made)
   (let [(mut func) (cir/Func::new) f (p/cast (ptr cir/Func) (mut func))
-        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))))
+        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes ops/constant-True :no ops/constant-False)
         b (p/cast (ptr build/Builder) (mut builder))
         (mut x) (ArrayList::new [build/X] (malloc-allocator))]
     (cir/reset! f "function")
-    (cir/set-block! f (cir/new-block! f))
-    (for [_ (range 0 (get ops/OPERANDS operation))] (push! (mut x) (build/x build/VALUE (cir/arg! f cop/T-I64 false))))
-    (for [k (range 0 (get ops/CASES operation))]
-      (let [otherwise (build/cold! b) r (ops/build-case b operation k (slice x) otherwise)]
-        (cir/ret1! f (.v (build/as-value b r ops/constant-True ops/constant-False)))
-        (build/at! b otherwise)))
-    (cir/ret1! f (cir/iconst! f NO-CASE))
+    (build/at! b (build/block! b))
+    (for [k (range 0 (get ops/OPERANDS operation))]
+      (push! (mut x) (if (ops/fixed? operation k)
+                         (build/object-of b (heap/object (get fixed k)))
+                         (build/x build/VALUE (cir/arg! f cop/T-I64 false)))))
+    (let [missed (build/cold! b) r (ops/build-operation b operation (slice x) s missed)]
+      (cir/ret1! f (.v (build/as-value b r ops/constant-True ops/constant-False)))
+      (build/at! b missed)
+      (cir/ret1! f (cir/iconst! f MISSED)))
     (cir/finish! f)
     (code/mapping! (.maker c) f level)
     (let [made (code/make! (.maker c) f level)]
@@ -87,46 +130,87 @@
 
 (defn run [(made code/Made) (x (slice i64))] (-> i64)
   (let [at (p/cast (ptr u8) (.at made))]
-    (cond (= (len x) 1) (let [go (p/cast (fnptr (cc/NativeCc::C) [i64] i64) at)] (go (get x 0)))
+    (cond (= (len x) 0) (let [go (p/cast (fnptr (cc/NativeCc::C) [] i64) at)] (go))
+          (= (len x) 1) (let [go (p/cast (fnptr (cc/NativeCc::C) [i64] i64) at)] (go (get x 0)))
           (= (len x) 2) (let [go (p/cast (fnptr (cc/NativeCc::C) [i64 i64] i64) at)] (go (get x 0) (get x 1)))
           :else (panic "operations of {} operands are not tried here" (len x)))))
 
-;;; ---- both ways ------------------------------------------------------------------------------------------
-;;; Each of the grid's values, or globals where the operand is to be one, in every place.
-(defn each! [(c (ptr Compiled)) (operation i64) (made code/Made) (values (slice i64)) (x (mut (ArrayList i64))) (k i64) (tried (mut i64))] (-> void)
+;;; ---- both ways ------------------------------------------------------------------------------------------------
+;;; The operands, from the grid, from globals where one is to be, or the fixed ones; and which of them
+;;; compiled code is given.
+(defstruct Pass [(operation i64) (fixed (slice i64)) (w Once) (site (ptr i64))])
+(defn choices [(p Pass) (values (slice i64)) (k i64)] (-> (slice i64))
+  (if (ops/fixed? (.operation p) k) (slice::new (p/index (data (.fixed p)) k) 1) values))
+(defn given [(p Pass) (x (slice i64))] (-> (ArrayList i64))
+  (let [(mut out) (list)] (for [k (range 0 (len x))] (when (not (ops/fixed? (.operation p) k)) (push! (mut out) (get x k)))) out))
+
+;;; Done over a world by the runtime, remembering at `s`: what each fitting combination gave.
+(defn record! [(p Pass) (s (ptr i64)) (values (slice i64)) (x (mut (ArrayList i64))) (k i64)] (-> void)
+  (if (= k (get ops/OPERANDS (.operation p)))
+      (when (>= (ops/fits (.operation p) (slice (load x))) 0) (ops/do-operation (.operation p) s (slice (load x))) (do))
+      (for [v (choices p values k)]
+        (push! (mut x) v)
+        (record! p s values (mut x) (+ k 1))
+        (pop! (mut x))
+        (do))))
+
+;;; The same over two worlds, by the runtime in one and by compiled code in the other.
+(defstruct Count [(tried i64) (missed i64)])
+(defn compare! [(p Pass) (made code/Made) (a (slice i64)) (b (slice i64))
+                (x (mut (ArrayList i64))) (y (mut (ArrayList i64))) (k i64) (count (mut Count))] (-> void)
+  (if (= k (get ops/OPERANDS (.operation p)))
+      (let [fits (ops/fits (.operation p) (slice (load x)))]
+        (when (>= fits 0)
+          (let [expected (op (.operation p) (slice (load x))) arguments (given p (slice (load y))) (mut r) (run made (slice arguments))]
+            (when (= r MISSED)
+              ; Only a key the site had no room for is missed.
+              (when (< (site/entries (.site p)) site/ENTRIES) (panic "operation {}, case {}: compiled code missed a key its site has" (.operation p) fits))
+              (set! (.missed count) (+ (.missed count) 1))
+              (set! r (op (.operation p) (slice (load y)))))
+            (when (not (same? r expected))
+              (panic "operation {}, case {}: compiled code gives {}, and the runtime {}" (.operation p) fits r expected))))
+        (when (< fits 0)
+          ; Compiled code that finds no case leaves it to the runtime, which would end the program.
+          (let [arguments (given p (slice (load y)))]
+            (when (!= (run made (slice arguments)) MISSED) (panic "operation {}: compiled code found a case where none fits" (.operation p)))))
+        (set! (.tried count) (+ (.tried count) 1)))
+      (let [ca (choices p a k) cb (choices p b k)]
+        (for [i (range 0 (len ca))]
+          (push! (mut x) (get ca i))
+          (push! (mut y) (get cb i))
+          (compare! p made a b (mut x) (mut y) (+ k 1) (mut count))
+          (pop! (mut x))
+          (pop! (mut y))
+          (do)))))
+
+;;; Each choice of the fixed operands, from the names and classes there are once.
+(defn fixings! [(operation i64) (w Once) (fixed (mut (ArrayList i64))) (k i64) (each (mut (ArrayList (ArrayList i64))))] (-> void)
   (if (= k (get ops/OPERANDS operation))
-      (let [fits (ops/fits operation (slice (load x)))
-            again (copy-of (load x))]
-        (if (< fits 0)
-            (let [r (run made (slice again))]
-              (when (!= r NO-CASE) (panic "operation {}: compiled code found a case where none fits" operation)))
-            (let [expected (ops/do-operation operation (slice (load x))) r (run made (slice again))]
-              (when (not (same? r expected))
-                (panic "operation {}, case {}: compiled code gives {}, and the runtime {}" operation fits r expected))))
-        (set! tried (+ tried 1)))
-      (if (= (ops/operand-kind operation k) ops/kind-Global)
-          (for [g [0 1]]
-            (let [made-now (globals (heap/bits 7.0))]
-              (push! (mut x) (get made-now g))
-              (each! c operation made values (mut x) (+ k 1) (mut tried))
-              (pop! (mut x))
-              (do)))
-          (for [v values]
-            (push! (mut x) v)
-            (each! c operation made values (mut x) (+ k 1) (mut tried))
-            (pop! (mut x))
-            (do)))))
-(defn copy-of [(x (ArrayList i64))] (-> (ArrayList i64))
-  (let [(mut out) (ArrayList::new [i64] (malloc-allocator))] (for [v x] (push! (mut out) v)) out))
+      (let [(mut one) (list)] (for [v (load fixed)] (push! (mut one) v)) (push! (mut each) one))
+      (if (ops/fixed? operation k)
+          (for [n (fixed-of w (ops/operand-kind operation k))]
+            (push! (mut fixed) n)
+            (fixings! operation w (mut fixed) (+ k 1) (mut each))
+            (pop! (mut fixed))
+            (do))
+          (do (push! (mut fixed) -1) (fixings! operation w (mut fixed) (+ k 1) (mut each)) (pop! (mut fixed)) (do)))))
 
 (defn both-ways! [(level i64)] (-> void)
   (begin!)
-  (let [(mut c) (compiled) values (grid) (mut tried) 0]
-    (for [i (range 0 ops/OPERATIONS)]
-      (let [made (operation! (mut c) i level) (mut x) (ArrayList::new [i64] (malloc-allocator))]
-        (each! (mut c) i made (slice values) (mut x) 0 (mut tried))))
-    (println "level {}: {} tried" level tried)
-    (assert (> tried 0))))
+  (let [(mut c) (compiled) w (once) (mut count) (Count :tried 0 :missed 0) (mut keyed) 0]
+    (for [operation (range 0 ops/OPERATIONS)]
+      (let [(mut fixed) (list) (mut each) (ArrayList::new [(ArrayList i64)] (malloc-allocator))]
+        (fixings! operation w (mut fixed) 0 (mut each))
+        (for [f each]
+          (let [s (site/site!) p (Pass :operation operation :fixed (slice f) :w w :site s)
+                (mut x) (list) (mut y) (list)]
+            (let [one (world w)] (record! p s (slice one) (mut x) 0))
+            (set! keyed (+ keyed (site/entries s)))
+            (let [made (operation! (mut c) operation (slice f) s level) a (world w) b (world w)]
+              (compare! p made (slice a) (slice b) (mut x) (mut y) 0 (mut count)))))))
+    (println "level {}: {} tried, {} left to the runtime, {} entries of sites" level (.tried count) (.missed count) keyed)
+    (assert (> (.tried count) 0))
+    (assert (> keyed 0))))
 
 (deftest quick-code-does-what-the-runtime-does (both-ways! 0))
 (deftest optimized-code-does-what-the-runtime-does (both-ways! 2))

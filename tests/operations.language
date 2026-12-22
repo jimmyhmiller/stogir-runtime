@@ -1,8 +1,8 @@
-# The operations of Lox that neither call nor look into instances, for tests/operations.coil to
-# do both ways: at once, and compiled.
+# The operations of Lox but calls, for tests/operations.coil to do both ways: at once, and compiled.
 language operations
 use "../lox/values.rt"
 use "../lox/basic.rt"
+use "../lox/objects.rt"
 use "../std/given.rt"
 use "../std/table.rt"
 use "../std/shapes.rt"

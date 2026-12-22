@@ -1,0 +1,40 @@
+# Instances, their fields and classes. What `per` names is remembered where the operation is in
+# the program, with all that was found out of it.
+
+op GetField(o, const n: Name)
+  | o: Instance, per s = o.shape, at = place(s, n), at >= 0 => o.fields[at]
+  | o: Instance, per s = o.shape, m = find(s.owner.methods, n), m is Closure => new Bound { receiver: o, method: m }
+  | o: Instance => error "Undefined property '{n}'."
+  | error "Only instances have properties."
+
+op SetField(o, const n: Name, v)
+  | o: Instance, per s = o.shape, at = place(s, n), at >= 0 => { o.fields[at] = v; v }
+  | o: Instance, per s = o.shape, after = with(s, n), s.count < o.fields.room => { o.fields[s.count] = v; o.shape = after; v }
+  | o: Instance => { widen_fields(o); let s = o.shape; o.fields[s.count] = v; o.shape = with(s, n); v }
+  | error "Only instances have fields."
+
+fn instance(c: Class): Instance = new Instance { shape: c.empty, fields: array [Value; c.room] }
+# The class remembers, so that the next one has room from the start.
+fn widen_fields(o: Instance) {
+  let c = o.shape.owner
+  let room = o.fields.room * 2 + 2
+  o.fields = grown(o.fields, room)
+  if c.room < room { c.room = room }
+}
+
+# ---- classes ------------------------------------------------------------------------------------
+op Class(const n: Name) | => {
+  let c = new Class { name: n, methods: new Table { count: 0, names: array [Name?; 0], values: array [Value; 0] }, empty: none, room: 0 }
+  c.empty = new Shape { owner: c, before: none, name: none, count: 0, after: array [Shape?; 0], ways: 0 }
+  c
+}
+op Inherit(c, super)
+  | c: Class, super: Class => { put_all(c.methods, super.methods); c }
+  | error "Superclass must be a class."
+# The compiler makes only a closure the method of a class: anything else is its mistake.
+op Method(c, const n: Name, m)
+  | c: Class, m: Closure => { put(c.methods, n, m); c }
+  | error "A method is a closure of a class (this is a mistake of the compiler)."
+op GetSuper(super, const n: Name, this)
+  | super: Class, per c = super, m = find(c.methods, n), m is Closure => new Bound { receiver: this, method: m }
+  | error "Undefined property '{n}'."

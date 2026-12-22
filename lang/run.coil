@@ -70,6 +70,10 @@
     (when (< at 0) (tree/fail n (format (expansion-allocator) "nothing here is called {}" name)))
     (get (.names s) at)))
 
+;;; The type of `n` here, as the runtime has it.
+(defn type-done [(s Scope) (n Node)] (-> Type)
+  (let [(mut done) (copy s)] (set! (.way done) DONE) (.type (made! (mut done) n))))
+
 ;;; ---- from one type to another -------------------------------------------------------------
 (defn mismatch [(s Scope) (n Node) (is Type) (wanted Type)] (-> never)
   (tree/fail n (format (expansion-allocator) "this is {}, where {} is wanted" (types/text (load (.m s)) is) (types/text (load (.m s)) wanted))))
@@ -140,6 +144,10 @@
           (when (not (or (types/same? (.type x) (Type::Int)) (types/same? (.type x) (Type::Float)))) (tree/fail n "only a number has a negative"))
           (made (does s "negative" (.code x)) (.type x)))
       (= t "post") (post! (mut s) n)
+      ; The program ends with this error. Only the runtime ends it.
+      (= t "raise")
+        (do (done-only s n "an error")
+            (made (format a "(fail/stop! {})" (wanted! (mut s) (tree/child n 0) (Type::Bytes))) (nothing)))
       (= t "new") (new! (mut s) n)
       (= t "array")
         (do (done-only s n "a new buffer")

@@ -13,8 +13,9 @@
 (import "native.cir-ops" :as cop)
 (import "stogir-runtime.engine.heap" :as heap)
 
-;;; `runtime` has the symbol of each function of the runtime that compiled code calls, by its number.
-(defstruct Builder [(f (ptr cir/Func)) (runtime (ptr u32))])
+;;; `runtime` has the symbol of each function of the runtime that compiled code calls, by its number;
+;;; `yes` and `no` are the values a truth is.
+(defstruct Builder [(f (ptr cir/Func)) (runtime (ptr u32)) (yes i64) (no i64)])
 
 ;;; What something is in a register.
 (const INT 0)
@@ -146,6 +147,15 @@
         (= (.kind a) TRUTH) (x VALUE (cir/op3! (.f b) cop/OP-SELECT cop/T-I64 (.v a) (const! b yes) (const! b no) 0 0))
         :else (panic "a whole number or a buffer is no value")))
 ;;; What function `number` of the runtime gives, a value, for these: each a word.
+;;; Where ways that each give a value meet: the value is the block's.
+(defn meeting! [(b (ptr Builder))] (-> u32) (block! b))
+(defn met [(b (ptr Builder)) (at u32)] (-> X) (x VALUE (cir/block-param! (.f b) at cop/T-I64)))
+(defn give! [(b (ptr Builder)) (to u32) (a X)] (-> void)
+  (let [(mut v) (.v (as-value b a (.yes b) (.no b)))] (cir/br-args! (.f b) to (slice::new (p/cast (ptr u32) (mut v)) 1))))
+;;; To `to` from here, always; what is built after this is never run.
+(defn leave! [(b (ptr Builder)) (to u32)] (-> void)
+  (cir/br! (.f b) to)
+  (at! b (block! b)))
 (defn call! [(b (ptr Builder)) (number i64) (args (slice X))] (-> X)
   (let [a (malloc-allocator) (mut all) (ArrayList::new [u32] a) (mut flags) (ArrayList::new [u32] a) (mut types) (ArrayList::new [u8] a)]
     (for [y args]
@@ -159,3 +169,12 @@
       (free! (mut flags))
       (free! (mut types))
       (x VALUE v))))
+
+;;; ---- sites ------------------------------------------------------------------------------------------
+;;; Whether `a` is the word `key`, as a site remembers it (engine/site.coil, cases.coil `word-of`).
+(defn keyed? [(b (ptr Builder)) (a X) (key i64)] (-> X)
+  (let [w (cond (= (.kind a) FLOAT) (.v (bits b a))
+                (= (.kind a) TRUTH) (panic "a truth is no key")
+                (= (.kind a) PAIR) (panic "a buffer or a text is no key")
+                :else (.v a))]
+    (compare b cir/P-EQ w (const! b key))))

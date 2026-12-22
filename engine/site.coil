@@ -1,0 +1,46 @@
+;;; What a place in the program remembers of an operation done there: for each case with a `per`,
+;;; the keys it was done with, and what was found from each. The runtime remembers when such a
+;;; case fits; compiled code made later takes what was found for granted where the key is the same.
+;;;
+;;; A site is words: how many entries, and then ENTRIES of WIDTH words each: the case, the key,
+;;; and up to FOUND words found from the key. A full site remembers nothing more.
+(module stogir-runtime.engine.site)
+(import "coil.primitive" :as p)
+(import "stogir-runtime.engine.heap" :as heap)
+
+(const ENTRIES 4)
+(const FOUND 3)
+(const WIDTH (+ 2 FOUND))
+
+(defn site! [] (-> (ptr i64))
+  (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 1 (* ENTRIES WIDTH)))))]
+    (store! at 0)
+    at))
+;;; No site: what is done there is remembered nowhere.
+(defn none [] (-> (ptr i64)) (p/cast (ptr i64) 0))
+(defn none? [(site (ptr i64))] (-> bool) (= (p/cast i64 site) 0))
+
+(defn entries [(site (ptr i64))] (-> i64) (if (none? site) 0 (load site)))
+(defn entry [(site (ptr i64)) (j i64)] (-> (ptr i64))
+  (when (or (< j 0) (>= j (entries site))) (panic "a site has no entry {}" j))
+  (p/index site (+ 1 (* j WIDTH))))
+(defn case-of [(e (ptr i64))] (-> i64) (load e))
+(defn key-of [(e (ptr i64))] (-> i64) (load (p/index e 1)))
+;;; Of no entry, 0: code that has no entry to go by is never run (cases.coil).
+(defn found [(e (ptr i64)) (i i64)] (-> i64)
+  (when (or (< i 0) (>= i FOUND)) (panic "an entry of a site has no word {}" i))
+  (if (none? e) 0 (load (p/index e (+ 2 i)))))
+
+(defn remember! [(site (ptr i64)) (case i64) (key i64) (a i64) (b i64) (c i64)] (-> void)
+  (when (not (none? site))
+    (let [(mut known) false]
+      (for [j (range 0 (entries site))]
+        (let [e (entry site j)] (when (and (= (case-of e) case) (= (key-of e) key)) (set! known true))))
+      (when (and (not known) (< (entries site) ENTRIES))
+        (let [e (p/index site (+ 1 (* (entries site) WIDTH)))]
+          (store! e case)
+          (store! (p/index e 1) key)
+          (store! (p/index e 2) a)
+          (store! (p/index e 3) b)
+          (store! (p/index e 4) c)
+          (store! site (+ (entries site) 1)))))))

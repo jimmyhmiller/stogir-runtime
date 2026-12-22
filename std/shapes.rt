@@ -11,8 +11,9 @@ pure place(s: Shape, name: Name): Int {
   }
   0 - 1
 }
-# The shape of an object of shape `s` that gets a field `name`.
-fn with(s: Shape, name: Name): Shape {
+# The shape of an object of shape `s` that gets a field `name`. Pure: the first time it makes the
+# shape, and from then on gives that one, so what it gives depends only on `s` and `name`.
+pure with(s: Shape, name: Name): Shape {
   for i in 0 .. s.ways { if s.after[i].name == name { return s.after[i]; } }
   let made = new Shape { owner: s.owner, before: s, name: name, count: s.count + 1, after: array [Shape?; 0], ways: 0 }
   if s.ways == s.after.room { s.after = grown(s.after, s.ways * 2 + 1) }
