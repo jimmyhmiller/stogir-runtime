@@ -61,6 +61,9 @@
 (defn deactivate! [] (-> void) (pop! (field (frames) activations)) (do))
 (defn at! [(activation i64) (at i64) (count i64)] (-> void)
   (let [x (elem (field (frames) activations) activation)] (set! (.at x) at) (set! (.count x) count)))
+;;; The activation goes on as compiled code.
+(defn compiled! [(activation i64)] (-> void)
+  (let [x (elem (field (frames) activations) activation)] (set! (.compiled x) true) (set! (.count x) 0)))
 (defn words! [(activation i64) (words (ptr i64)) (count i64)] (-> void)
   (let [x (elem (field (frames) activations) activation)] (set! (.words x) words) (set! (.count x) count)))
 (defn activations [] (-> (ArrayList Activation)) (.activations (frames)))

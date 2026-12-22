@@ -14,24 +14,31 @@
 ;;; above a function's places for an operation's operands (one byte counts them).
 (const WORDS 1048576)
 (const ROOM 256)
-(defstruct Stack [(words (ptr i64)) (top i64)])
+;;; `hot`: the instruction of the IR where the loop that ran last went round as often as it was to
+;;; (`run`), and `places`, the words of its places; or -1.
+(defstruct Stack [(words (ptr i64)) (top i64) (hot i64) (places (ptr i64))])
 (def the-stack (var-static Stack (zeroed Stack)))
 (defn stack [] (-> (ptr Stack))
   (let [s (field the-stack cell)]
     (when (= (p/cast i64 (.words s)) 0) (set! (.words s) (p/cast (ptr i64) (heap/memory! (* 8 WORDS)))))
     s))
 
+;;; Where the loop that stopped the last run is, or -1; which is no more once it is taken.
+(defn taken! [] (-> i64) (let [s (stack) at (.hot s)] (set! (.hot s) -1) at))
+(defn places [] (-> (ptr i64)) (.places (stack)))
 (defn byte [(c (ptr Chunk)) (at i64)] (-> i64) (cast i64 (get (.code c) at)))
 (defn read [(c (ptr Chunk)) (at i64) (bytes i64)] (-> i64)
   (let [(mut x) 0] (for [k (range 0 bytes)] (set! x (| x (<< (byte c (+ at k)) (* 8 k))))) x))
 
 ;;; What the function `c` is the bytecode of gives, entered with `words`; `activation` is where it
-;;; says where it is (engine/frames.coil).
-(defn run [(f (ptr Format)) (c (ptr Chunk)) (words (ptr i64)) (activation i64)] (-> i64)
+;;; says where it is (engine/frames.coil). Where `rounds` is not 0, a loop that goes round as often
+;;; as that stops it at the top of the loop, with `hot` set.
+(defn run [(f (ptr Format)) (c (ptr Chunk)) (words (ptr i64)) (activation i64) (rounds i64)] (-> i64)
   (let [s (stack) base (.top s) places (.places c) at (p/index (.words s) base)
         pw (.place f) cw (.constant f) jw (.jump f) ww (.whole f) l (.language f)
         operate (.operate l) truth (.truth l) fixed (.fixed l) whole (.whole l) rest (.rest l) operands (.operands l)
-        (mut ip) 0 (mut result) heap/ABSENT]
+        (mut ip) 0 (mut result) heap/ABSENT (mut back) 0]
+    (set! (.hot s) -1)
     (when (> (+ base places ROOM) WORDS) (panic "the bytecode's stack is full: {} words" WORDS))
     (set! (.top s) (+ base places ROOM))
     (for [k (range 0 places)] (store! (p/index at k) (if (< k (.params c)) (load (p/index words k)) heap/ABSENT)))
@@ -53,7 +60,13 @@
               (let [v (load (p/index at (read c (+ ip 1) pw))) d (read c (+ ip 1 pw) jw) end (+ ip 1 pw jw)]
                 (set! ip (if (truth v) end (if (= op bytecode/BRANCH-AHEAD) (+ end d) (- end d)))))
             (= op bytecode/JUMP-AHEAD) (set! ip (+ ip 1 jw (read c (+ ip 1) jw)))
-            (= op bytecode/JUMP-BACK) (set! ip (- (+ ip 1 jw) (read c (+ ip 1) jw)))
+            (= op bytecode/JUMP-BACK)
+              (do (set! ip (- (+ ip 1 jw) (read c (+ ip 1) jw)))
+                  (set! back (+ back 1))
+                  (when (and (> rounds 0) (>= back rounds))
+                    (set! (.hot s) (bytecode/instruction-at c ip))
+                    (set! (.places s) at)
+                    (return-from :run 0)))
             (= op bytecode/RETURN)
               (do (set! result (load (p/index at (read c (+ ip 1) pw))))
                   (return-from :run 0))

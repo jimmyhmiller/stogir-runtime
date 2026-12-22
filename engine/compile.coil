@@ -88,7 +88,10 @@
 
 ;;; The code, and for each of its mapped calls, the instruction it is of.
 (defstruct Made [(code code/Made) (sites (ArrayList i64))])
-(defn compile! [(c (ptr Compiler)) (g ir/Function) (level i64)] (-> Made)
+;;; Code entered at instruction 0 with the words given (`run`); or, entered elsewhere, at `entry`,
+;;; with the words of all the places there, as a loop goes on in it from where it is.
+(defn compile! [(c (ptr Compiler)) (g ir/Function) (level i64)] (-> Made) (compile-at! c g level 0))
+(defn compile-at! [(c (ptr Compiler)) (g ir/Function) (level i64) (entry i64)] (-> Made)
   (ir/check g)
   (let [heap (malloc-allocator) (mut func) (cir/Func::new) f (p/cast (ptr cir/Func) (mut func))
         maps (code/mapping! (.maker c) f level)
@@ -103,9 +106,10 @@
     (let [words (cir/arg! f cop/T-I64 false)]
       (for [place (range 0 (.places g))]
         (push! (mut (.places k)) (cir/new-var! f cop/T-I64))
-        (def! kp place (if (< place (.params g)) (cir/load-mem! f cop/T-I64 words (* 8 place) 8 false) (cir/iconst! f heap/ABSENT)))))
+        (def! kp place (if (or (< place (.params g)) (!= entry 0)) (cir/load-mem! f cop/T-I64 words (* 8 place) 8 false) (cir/iconst! f heap/ABSENT)))))
     (for [_ (range 0 (ir/here g))] (push! (mut (.blocks k)) (build/block! (.b k))))
-    (cir/br! f (get (.blocks k) 0))
+    (when (or (< entry 0) (>= entry (ir/here g))) (panic "{} is entered at {}, and has {} instructions" (.name g) entry (ir/here g)))
+    (cir/br! f (get (.blocks k) entry))
     (for [pc (range 0 (ir/here g))]
       (build/at! (.b k) (get (.blocks k) pc))
       (set! (.now (.b k)) pc)

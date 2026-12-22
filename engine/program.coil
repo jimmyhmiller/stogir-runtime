@@ -20,21 +20,26 @@
 (import "stogir-runtime.engine.bytecode" :as bytecode)
 (import "stogir-runtime.engine.interpret" :as interpret)
 
-;;; A function of the program; its bytecode and its code once they are made; and how many times it
+;;; A function of the program; its bytecode once it is made; its code, at a level, once it is made;
+;;; code that a loop in it goes on in, by the instruction it is entered at; and how many times it
 ;;; has been entered.
-(defstruct Compiled [(function ir/Function) (made bool) (first compile/Made) (encoded bool) (chunk bytecode/Chunk) (entries i64)])
+(defstruct Entered [(at i64) (code (ptr compile/Made))])
+(defstruct Compiled [(function ir/Function) (code (ptr compile/Made)) (level i64) (encoded bool) (chunk bytecode/Chunk)
+                     (loops (ArrayList Entered)) (entries i64)])
 
-;;; How functions are run: as bytecode until they are entered COMPILE times, and then as compiled
-;;; code (TIERS); as bytecode alone (BYTECODE); or compiled from the first (COMPILED), as where the
-;;; language has no bytecode.
+;;; How functions are run (TIERS): as bytecode, which remembers at each site what it found, and
+;;; once a function is entered more than WARM times, as better code made from what was found; and
+;;; a loop that goes round HOT times goes on in better code from where it is. Or as bytecode alone
+;;; (BYTECODE); or as compiled code alone (COMPILED), first code and then, past WARM, better.
 (const TIERS 0)
 (const BYTECODE 1)
 (const COMPILED 2)
-(const COMPILE 2)
+(const WARM 2)
+(const HOT 200)
 
 ;;; `depth`: how many functions are entered and not returned from; at most `limit`, unless that is 0.
 (defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64)) (depth i64) (limit i64) (beyond heap/Bytes)
-                    (way i64) (format (ptr bytecode/Format))])
+                    (way i64) (format (ptr bytecode/Format)) (warm i64) (hot i64) (soon bool)])
 (def the-program (var-static Program (zeroed Program)))
 (defn program [] (-> (ptr Program)) (field the-program cell))
 (const WORDS 512)
@@ -44,7 +49,11 @@
     (set! (.compiler p) (compile/compiler l))
     (set! (.words p) (p/cast (ptr i64) (heap/memory! (* 8 WORDS))))
     (set! (.way p) COMPILED)
+    (set! (.warm p) (if (.soon p) 0 WARM))
+    (set! (.hot p) (if (.soon p) 1 HOT))
     (set! (.started p) true)))
+;;; Better code as soon as there can be: for finding what the tiers do wrong.
+(defn soon! [] (-> void) (set! (.soon (program)) true))
 ;;; Functions are run as the language's bytecode says, `way`.
 (defn bytecode! [(f bytecode/Format) (way i64)] (-> void)
   (let [p (program) a (malloc-allocator)]
@@ -57,7 +66,8 @@
 ;;; The word that is `f` to a language.
 (defn code! [(f ir/Function)] (-> i64)
   (ir/check f)
-  (let [c (box! (malloc-allocator) Compiled (Compiled :function f :made false :first (zeroed compile/Made) :encoded false :chunk (zeroed bytecode/Chunk) :entries 0))]
+  (let [c (box! (malloc-allocator) Compiled (Compiled :function f :code (p/cast (ptr compile/Made) 0) :level -1 :encoded false :chunk (zeroed bytecode/Chunk)
+                                                      :loops (ArrayList::new [Entered] (malloc-allocator)) :entries 0))]
     (functions)
     (let [x (field the-functions cell)] (push! (field x all) c))
     (p/cast i64 c)))
@@ -89,14 +99,23 @@
 (defn compiled? [(p (ptr Program)) (c (ptr Compiled))] (-> bool)
   (cond (= (.way p) COMPILED) true
         (= (.way p) BYTECODE) false
-        :else (or (.made c) (> (.entries c) COMPILE))))
+        :else (> (.entries c) (.warm p))))
+;;; The level of code a function is to be run at now.
+(defn level [(p (ptr Program)) (c (ptr Compiled))] (-> i64)
+  (if (or (= (.way p) TIERS) (> (.entries c) (.warm p))) compile/BETTER compile/FIRST))
+;;; Code of `c` at `level`, entered at `at`, which stays as long as the program does: frames of it
+;;; may be found after other code of it is made.
+(defn made! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (level i64) (at i64)] (-> (ptr compile/Made))
+  (let [m (box! (malloc-allocator) compile/Made (compile/compile-at! (field p compiler) (.function c) level at))]
+    (frames/made! (field m code) word (.sites (load m)))
+    m))
 (defn compiled! [(p (ptr Program)) (c (ptr Compiled)) (word i64)] (-> i64)
-  (when (not (.made c))
-    (set! (.first c) (compile/compile! (field p compiler) (.function c) compile/FIRST))
-    (frames/made! (field (field c first) code) word (.sites (.first c)))
-    (set! (.made c) true))
+  (let [l (level p c)]
+    (when (!= (.level c) l)
+      (set! (.code c) (made! p c word l 0))
+      (set! (.level c) l)))
   (frames/activate! word true)
-  (let [was (frames/entering!) r (compile/run (.first c) (.words p))]
+  (let [was (frames/entering!) r (compile/run (load (.code c)) (.words p))]
     (frames/entered! was)
     (frames/deactivate!)
     r))
@@ -104,9 +123,24 @@
   (when (not (.encoded c))
     (set! (.chunk c) (bytecode/encode (load (.format p)) (.function c)))
     (set! (.encoded c) true))
-  (let [activation (frames/activate! word false) r (interpret/run (.format p) (field c chunk) (.words p) activation)]
-    (frames/deactivate!)
-    r))
+  (let [activation (frames/activate! word false)
+        hot (if (= (.way p) TIERS) (.hot p) 0)
+        r (interpret/run (.format p) (field c chunk) (.words p) activation hot)]
+    (let [at (interpret/taken!) result (if (< at 0) r (looped! p c word activation at (interpret/places)))]
+      (frames/deactivate!)
+      result)))
+;;; A loop of `c`, run as bytecode, that has gone round HOT times goes on in better code from
+;;; instruction `at`, with the words of its places; what that gives is what the function gives.
+(defn looped! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (activation i64) (at i64) (places (ptr i64))] (-> i64)
+  (let [(mut code) (p/cast (ptr compile/Made) 0)]
+    (for [e (.loops c)] (when (= (.at e) at) (set! code (.code e))))
+    (when (= (p/cast i64 code) 0)
+      (set! code (made! p c word compile/BETTER at))
+      (push! (field c loops) (Entered :at at :code code)))
+    (frames/compiled! activation)
+    (let [was (frames/entering!) r (compile/run (load code) places)]
+      (frames/entered! was)
+      r)))
 
 ;;; Where the program is, from the innermost function out: each function's word, and the line of
 ;;; the program it is at.

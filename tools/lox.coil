@@ -1,7 +1,8 @@
-;;; lox [--bytecode | --compiled] [--stress] [--heap] FILE: runs a Lox program, as the language's description
+;;; lox [--bytecode | --compiled] [--stress] [--soon] [--heap] FILE: runs a Lox program, as the language's description
 ;;; (lox/) says: as bytecode, and as compiled code once a function is entered often
 ;;; (engine/program.coil); or as bytecode alone, or compiled code alone. With --stress, it collects
-;;; at every chance there is (engine/collect.coil); with --heap, it says after how many times it
+;;; at every chance there is (engine/collect.coil); with --soon, it makes better code as soon as
+;;; it can (engine/program.coil); with --heap, it says after how many times it
 ;;; collected, how many objects it let go, and how many bytes are in use.
 (module stogir-runtime.tools.lox)
 (import "coil.alloc" :use [malloc-allocator])
@@ -13,7 +14,7 @@
 (import "stogir-runtime.engine.heap" :as heap)
 
 (defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)
-  (when (< argc 2) (panic "Usage: lox [--bytecode | --compiled] [--stress] [--heap] FILE"))
+  (when (< argc 2) (panic "Usage: lox [--bytecode | --compiled] [--stress] [--soon] [--heap] FILE"))
   (let [path (str/from-cstr (load (index argv (- (cast i64 argc) 1)))) (mut way) program/TIERS (mut report) false]
     (for [i (range 1 (- (cast i64 argc) 1))]
       (let [flag (str/from-cstr (load (index argv i)))]
@@ -21,7 +22,8 @@
               (= flag "--compiled") (set! way program/COMPILED)
               (= flag "--stress") (heap/stress!)
               (= flag "--heap") (set! report true)
-              :else (panic "Usage: lox [--bytecode | --compiled] [--stress] [--heap] FILE"))))
+              (= flag "--soon") (program/soon!)
+              :else (panic "Usage: lox [--bytecode | --compiled] [--stress] [--soon] [--heap] FILE"))))
     (match (fs/read-text (malloc-allocator) path)
       (Ok [text] (let [status (lox/run-program path text way)]
                    (when report
