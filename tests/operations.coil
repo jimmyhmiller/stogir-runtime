@@ -36,6 +36,9 @@
 (defn op3 [(operation i64) (a i64) (c i64) (d i64)] (-> i64)
   (let [(mut x) (list)] (push! (mut x) a) (push! (mut x) c) (push! (mut x) d) (op operation (slice x))))
 
+;;; How many operands it is given here: none of the rest.
+(defn operands [(operation i64)] (-> i64) (- (get ops/OPERANDS operation) (if (ops/rest? operation) 1 0)))
+
 ;;; ---- what there is once ----------------------------------------------------------------------------------
 (defn name [(s String) (hash i64)] (-> i64)
   (let [o (heap/make! ops/kind-Name)] (store! (heap/word [heap/Bytes] o 0) (text/of s)) (store! (heap/word [i64] o 2) hash) (heap/value o)))
@@ -79,12 +82,13 @@
     (push! (mut all) c)
     (push! (mut all) d)
     (let [none (instance c) one (instance c) two (instance c) owt (instance c) other (instance d)]
-      (set-field! one x (heap/bits 1.0))
-      (set-field! two x (heap/bits 2.0))
-      (set-field! two y (heap/bits 3.0))
-      (set-field! owt y (heap/bits 4.0))
-      (set-field! owt x (heap/bits 5.0))
-      (set-field! other x one)
+      ; Classes, so that what a field has can be called (with nothing) where an operation calls it.
+      (set-field! one x c)
+      (set-field! two x d)
+      (set-field! two y c)
+      (set-field! owt y d)
+      (set-field! owt x c)
+      (set-field! other x d)
       (for [i [none one two owt other]] (push! (mut all) i)))
     all))
 
@@ -113,7 +117,7 @@
         (mut x) (ArrayList::new [build/X] (malloc-allocator))]
     (cir/reset! f "function")
     (build/at! b (build/block! b))
-    (for [k (range 0 (get ops/OPERANDS operation))]
+    (for [k (range 0 (operands operation))]
       (push! (mut x) (if (ops/fixed? operation k)
                          (build/object-of b (heap/object (get fixed k)))
                          (build/x build/VALUE (cir/arg! f cop/T-I64 false)))))
@@ -146,7 +150,7 @@
 
 ;;; Done over a world by the runtime, remembering at `s`: what each fitting combination gave.
 (defn record! [(p Pass) (s (ptr i64)) (values (slice i64)) (x (mut (ArrayList i64))) (k i64)] (-> void)
-  (if (= k (get ops/OPERANDS (.operation p)))
+  (if (= k (operands (.operation p)))
       (when (>= (ops/fits (.operation p) (slice (load x))) 0) (ops/do-operation (.operation p) s (slice (load x))) (do))
       (for [v (choices p values k)]
         (push! (mut x) v)
@@ -158,7 +162,7 @@
 (defstruct Count [(tried i64) (missed i64)])
 (defn compare! [(p Pass) (made code/Made) (a (slice i64)) (b (slice i64))
                 (x (mut (ArrayList i64))) (y (mut (ArrayList i64))) (k i64) (count (mut Count))] (-> void)
-  (if (= k (get ops/OPERANDS (.operation p)))
+  (if (= k (operands (.operation p)))
       (let [fits (ops/fits (.operation p) (slice (load x)))]
         (when (>= fits 0)
           (let [expected (op (.operation p) (slice (load x))) arguments (given p (slice (load y))) (mut r) (run made (slice arguments))]
@@ -185,7 +189,7 @@
 
 ;;; Each choice of the fixed operands, from the names and classes there are once.
 (defn fixings! [(operation i64) (w Once) (fixed (mut (ArrayList i64))) (k i64) (each (mut (ArrayList (ArrayList i64))))] (-> void)
-  (if (= k (get ops/OPERANDS operation))
+  (if (= k (operands operation))
       (let [(mut one) (list)] (for [v (load fixed)] (push! (mut one) v)) (push! (mut each) one))
       (if (ops/fixed? operation k)
           (for [n (fixed-of w (ops/operand-kind operation k))]

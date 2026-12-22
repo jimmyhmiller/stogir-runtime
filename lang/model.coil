@@ -8,8 +8,9 @@
 
 ;;; ---- types ---------------------------------------------------------------------------------
 ;;; `Object` is one kind of object; `Constant` a variant of the value that is itself its only one.
+;;; `Words` are the rest of an operation's operands (`args...`), values that are where they are given.
 (defsum Type
-  (Nothing) (Int) (Float) (Truth) (Bytes) (Code) (Any)
+  (Nothing) (Int) (Float) (Truth) (Bytes) (Code) (Native) (Any) (Words)
   (Object [(index i64)])
   (Constant [(index i64)])
   (Maybe [(of (ptr Type))])
@@ -64,7 +65,8 @@
           (= name "Float") (Type::Float)
           (= name "Truth") (Type::Truth)
           (= name "Bytes") (Type::Bytes)
-          (or (= name "Code") (= name "NativeCode")) (Type::Code)
+          (= name "Code") (Type::Code)
+          (= name "NativeCode") (Type::Native)
           (= name (.value m)) (Type::Any)
           (= name (.number m)) (Type::Float)
           (>= (object-named m name) 0) (Type::Object (object-named m name))
@@ -112,6 +114,18 @@
           (push! (mut params) (Param :name (tree/name-of item) :type (Type::Any) :fixed false :rest false))
           (push! (mut (.functions m)) (Function :name "truth" :pure true :native false :given false :params params :gives (Type::Truth) :body (tree/child item 1) :at item)))
       (tree/tag? item "show") (set! (.show m) (Some item))
+      (tree/tag? item "symbols")
+        (let [(mut params) (list [Param])]
+          (when (>= (function-named m "symbol") 0) (tree/fail item "what a name is is said already"))
+          (push! (mut params) (Param :name (tree/name-of item) :type (Type::Bytes) :fixed false :rest false))
+          (push! (mut (.functions m)) (Function :name "symbol" :pure false :native false :given false :params params
+                                                 :gives (type-of m (tree/child item 1)) :body (tree/child item 2) :at item)))
+      (tree/tag? item "enters")
+        (let [(mut params) (list [Param]) type (type-of m (tree/child item 1))
+              name (match type (Type::Object [k] (format (expansion-allocator) "enters_{}" (.name (get (.objects m) k)))) (_ (tree/fail item "only an object is entered")))]
+          (when (>= (function-named m name) 0) (tree/fail item "what is entered there is said already"))
+          (push! (mut params) (Param :name (tree/name-of item) :type type :fixed false :rest false))
+          (push! (mut (.functions m)) (Function :name name :pure true :native false :given false :params params :gives (Type::Code) :body (tree/child item 2) :at item)))
       :else (do))))
 
 (defn fields! [(m (mut Model)) (object i64) (item Node)] (-> void)
@@ -131,7 +145,7 @@
         (when (and (> (len out) 0) (.rest (get out (- (len out) 1)))) (tree/fail p "nothing comes after the rest"))
         (push! (mut out)
                (Param :name name :fixed (tree/tag? p "fixed") :rest (tree/tag? p "rest")
-                      :type (if (> (tree/count-of p) 1) (type-of m (tree/child p 1)) (Type::Any))))))
+                      :type (cond (tree/tag? p "rest") (Type::Words) (> (tree/count-of p) 1) (type-of m (tree/child p 1)) :else (Type::Any))))))
     out))
 
 (defn function! [(m (mut Model)) (item Node)] (-> void)

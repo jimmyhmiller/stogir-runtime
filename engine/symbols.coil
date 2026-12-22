@@ -1,0 +1,48 @@
+;;; Names written in a program, each made once for each text, by what the language says one is
+;;; (`symbols`), so that two are the same if they say the same.
+(module stogir-runtime.engine.symbols)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
+(import "coil.var" :use [var-static])
+(import "stogir-runtime.engine.heap" :as heap :use [Bytes])
+(import "stogir-runtime.engine.text" :as text)
+
+;;; The texts, and the value each is, in a table of a power of two places, at most half full.
+(defstruct Table [(texts (ArrayList Bytes)) (values (ArrayList i64)) (count i64)])
+(def the-table (var-static Table (zeroed Table)))
+(defn table [] (-> (ptr Table)) (field the-table cell))
+
+(defn hash [(t Bytes)] (-> i64)
+  (let [(mut h) (: 2166136261 u64)]
+    (for [i (range 0 (.length t))]
+      (set! h (* (^ h (cast u64 (load (p/index (.at t) i)))) (: 16777619 u64))))
+    (cast i64 (& h (: 0xffffffff u64)))))
+
+(defn grow! [(t (ptr Table))] (-> void)
+  (let [old-texts (.texts t) old-values (.values t) room (if (= (len old-texts) 0) 64 (* 2 (len old-texts)))]
+    (set! (.texts t) (ArrayList::new [Bytes] (malloc-allocator)))
+    (set! (.values t) (ArrayList::new [i64] (malloc-allocator)))
+    (for [_ (range 0 room)] (push! (field t texts) (Bytes :at (p/cast (ptr u8) 0) :length -1)) (push! (field t values) heap/ABSENT))
+    (set! (.count t) 0)
+    (for [i (range 0 (len old-texts))] (when (>= (.length (get old-texts i)) 0) (put! t (get old-texts i) (get old-values i))))))
+(defn place [(t (ptr Table)) (s Bytes)] (-> i64)
+  (let [mask (- (len (.texts t)) 1) (mut at) (& (hash s) mask)]
+    (while (and (>= (.length (get (.texts t) at)) 0) (not (text/same? (get (.texts t) at) s))) (set! at (& (+ at 1) mask)))
+    at))
+(defn put! [(t (ptr Table)) (s Bytes) (v i64)] (-> void)
+  (when (>= (* 2 (+ (.count t) 1)) (len (.texts t))) (grow! t))
+  (let [at (place t s)]
+    (when (< (.length (get (.texts t) at)) 0) (set! (.count t) (+ (.count t) 1)))
+    (set! (field t texts) at s)
+    (set! (field t values) at v)))
+
+;;; The name that says `s`, made by `make` if there is none yet.
+(defn named [(make (fnptr (cc/NativeCc::C) [Bytes] i64)) (s Bytes)] (-> i64)
+  (let [t (table)]
+    (when (= (len (.texts t)) 0) (grow! t))
+    (let [at (place t s)]
+      (if (>= (.length (get (.texts t) at)) 0)
+          (get (.values t) at)
+          (let [v (make s)] (put! t s v) v)))))

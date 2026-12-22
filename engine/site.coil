@@ -3,14 +3,16 @@
 ;;; case fits; compiled code made later takes what was found for granted where the key is the same.
 ;;;
 ;;; A site is words: how many entries, and then ENTRIES of WIDTH words each: the case, the key,
-;;; and up to FOUND words found from the key. A full site remembers nothing more.
+;;; whether the case fits for that key, and up to FOUND words found from the key. A key with which
+;;; the case does not fit, as a test of the key alone says, is remembered too, so that compiled code
+;;; goes on to the next case there. A full site remembers nothing more.
 (module stogir-runtime.engine.site)
 (import "coil.primitive" :as p)
 (import "stogir-runtime.engine.heap" :as heap)
 
 (const ENTRIES 4)
 (const FOUND 3)
-(const WIDTH (+ 2 FOUND))
+(const WIDTH (+ 3 FOUND))
 
 (defn site! [] (-> (ptr i64))
   (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 1 (* ENTRIES WIDTH)))))]
@@ -26,12 +28,13 @@
   (p/index site (+ 1 (* j WIDTH))))
 (defn case-of [(e (ptr i64))] (-> i64) (load e))
 (defn key-of [(e (ptr i64))] (-> i64) (load (p/index e 1)))
+(defn fits? [(e (ptr i64))] (-> bool) (or (none? e) (!= (load (p/index e 2)) 0)))
 ;;; Of no entry, 0: code that has no entry to go by is never run (cases.coil).
 (defn found [(e (ptr i64)) (i i64)] (-> i64)
   (when (or (< i 0) (>= i FOUND)) (panic "an entry of a site has no word {}" i))
-  (if (none? e) 0 (load (p/index e (+ 2 i)))))
+  (if (none? e) 0 (load (p/index e (+ 3 i)))))
 
-(defn remember! [(site (ptr i64)) (case i64) (key i64) (a i64) (b i64) (c i64)] (-> void)
+(defn remember! [(site (ptr i64)) (case i64) (key i64) (fits bool) (a i64) (b i64) (c i64)] (-> void)
   (when (not (none? site))
     (let [(mut known) false]
       (for [j (range 0 (entries site))]
@@ -40,7 +43,8 @@
         (let [e (p/index site (+ 1 (* (entries site) WIDTH)))]
           (store! e case)
           (store! (p/index e 1) key)
-          (store! (p/index e 2) a)
-          (store! (p/index e 3) b)
-          (store! (p/index e 4) c)
+          (store! (p/index e 2) (if fits 1 0))
+          (store! (p/index e 3) a)
+          (store! (p/index e 4) b)
+          (store! (p/index e 5) c)
           (store! site (+ (entries site) 1)))))))

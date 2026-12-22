@@ -3,3 +3,5 @@ given seconds(): Float
 given number_text(x: Float): Bytes
 # Writes the text to the standard output.
 given print(text: Bytes)
+# FNV-1a, as clox hashes a string.
+given text_hash(text: Bytes): Int

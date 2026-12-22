@@ -4,6 +4,7 @@
 (import "coil.cc" :as cc)
 (import "stogir-runtime.engine.heap" :as heap)
 (import "stogir-runtime.engine.text" :as text)
+(import "stogir-runtime.engine.symbols" :as symbols)
 
 (defstruct Time [(seconds i64) (nanoseconds i64)])
 (extern clock_gettime :cc (cc/NativeCc::C) [i32 (ptr Time)] (-> i32))
@@ -18,3 +19,5 @@
 ;;; A number as C's printf writes it with %g.
 (defn number_text [(x f64)] (-> heap/Bytes) (text/number x))
 (defn print [(b heap/Bytes)] (-> void) (text/print! b))
+;;; FNV-1a of a text's bytes, in 32 bits.
+(defn text_hash [(t heap/Bytes)] (-> i64) (symbols/hash t))

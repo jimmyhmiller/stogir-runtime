@@ -10,7 +10,8 @@ op Call(f, args...)
   | f: Native => f.code(args...)
   | f: Closure => error arity(f.function.arity, args.count)
   | f: Bound   => error arity(f.method.function.arity, args.count)
-  | f: Class   => error arity(if find(f.methods, name "init") is Closure { find(f.methods, name "init").function.arity } else { 0 }, args.count)
+  | f: Class, init = find(f.methods, name "init"), init is Closure => error arity(init.function.arity, args.count)
+  | f: Class   => error arity(0, args.count)
   | error "Can only call functions and classes."
 
 op Invoke(o, const m: Name, args...)

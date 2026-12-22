@@ -15,6 +15,10 @@ object Bound    { receiver: Value, method: Closure }
 object Global   { name: Name, settled var value: Value? }
 
 truth(v) = not (v is Nil or v is False)
+# A name in the program, made once for each text.
+symbols(t): Name = new Name { bytes: t, hash: text_hash(t) }
+# A closure is entered by running its function's code.
+enters(c: Closure) = c.function.code
 
 show(v)
   | v: Number   => number_text(v)

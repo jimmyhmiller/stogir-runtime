@@ -7,7 +7,7 @@ comment Comment;
 
 File = Space @file(Item*) !.;
 Item "a declaration" = Language | Use | Grammar | Recover | Errors | Limit
-     | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native;
+     | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols;
 
 # ---- the language as a whole ------------------------------------------------------
 Language = @language('language' Name);
@@ -36,6 +36,10 @@ Param  = @param(Name ':' Type);
 # What the engine itself does (engine/given.coil), by its name there.
 Given  = @given('given' Signature);
 Native = @native('native' Name '(' @params(Params?) ')' Body);
+# What is run where a value of the type is entered (`enter`): a Code.
+Enters = @enters('enters' '(' Name ':' Type ')' '=' Expr);
+# What a name written in the program is (`name "…"`), made once for each text.
+Symbols = @symbols('symbols' '(' Name ')' ':' Type '=' Expr);
 Truth  = @truth('truth' '(' Name ')' '=' Expr);
 Show   = @show('show' '(' Name ')' @cases(Case+));
 

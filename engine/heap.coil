@@ -15,6 +15,16 @@
 (defstruct Object [(kind i32) (marked bool) (next (ptr Object))])
 (defstruct Buffer [(at (ptr i64)) (room i64)])
 (defstruct Bytes [(at (ptr u8)) (length i64)])
+;;; Values that are where they were given: the rest of an operation's operands.
+(defstruct Words [(at (ptr i64)) (count i64)])
+(defn words-from [(x (slice i64)) (from i64)] (-> Words)
+  (when (> from (len x)) (panic "{} operands are given where there are to be {} or more" (len x) from))
+  (Words :at (p/index (data x) from) :count (- (len x) from)))
+(defn no-words [] (-> Words) (Words :at (p/cast (ptr i64) 0) :count 0))
+(defn count [(w Words)] (-> i64) (.count w))
+(defn word-at [(w Words) (i i64)] (-> i64)
+  (when (or (< i 0) (>= i (.count w))) (panic "there is no operand {} of {}" i (.count w)))
+  (load (p/index (.at w) i)))
 
 ;;; A value is a number, one of the language's constants, or an object, in 64 bits: what is no
 ;;; number is a NaN that no arithmetic makes. ABSENT is none of them, for a place without a value.

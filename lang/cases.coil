@@ -29,12 +29,10 @@
 
 (defn not-yet [(n Node)] (-> void)
   (let [t (tree/tag n)]
-    (when (or (= t "enter") (or (= t "again") (= t "spread"))) (tree/fail n "operations with this are not compiled yet"))
     (for [c (tree/children n)] (not-yet c))))
 
 (defn operation! [(to (mut Out)) (m (ptr Model)) (o Operation)] (-> void)
   (let [a (expansion-allocator) (mut done) (StringBuilder::new a) (mut fits) (StringBuilder::new a) (mut cells) (StringBuilder::new a)]
-    (for [p (.params o)] (when (.rest p) (tree/fail (.at o) "operations with a `...` are not compiled yet")))
     (for [k (range 0 (len (.cases o)))]
       (let [c (get (.cases o) k)]
         (not-yet c)
@@ -70,7 +68,8 @@
 (defstruct Keyed [(keyed bool) (found (ArrayList bool)) (held (ArrayList bool))])
 (defn keyed-of [(m (ptr Model)) (o Operation) (c Node)] (-> Keyed)
   (let [(mut out) (Keyed :keyed false :found (list [bool]) :held (list [bool])) (mut names) (list [String]) (mut count) 0]
-    (for [p (.params o)] (when (.fixed p) (push! (mut names) (.name p))))
+    ; Where the operation is in the program, its fixed operands are always the same, and so is how many there are of the rest.
+    (for [p (.params o)] (when (or (.fixed p) (.rest p)) (push! (mut names) (.name p))))
     (when (tree/tag? c "case")
       (for [g (tree/children (tree/child c 0))]
         (let [after (.keyed out)
@@ -109,12 +108,18 @@
         (mut all) (if called (pure-call? m first (get parts 1) names) (determined? m first names))]
     (for [i (range (if called 2 1) (len parts))]
       (let [part (get parts i)]
-        (when (not (and (tree/tag? part "dot") (unchanging? (load m) (tree/name-of part)))) (set! all false))))
+        (when (not (and (tree/tag? part "dot") (or (unchanging? (load m) (tree/name-of part)) (and (= i 1) (rest-count? m first part)))))
+          (set! all false))))
     all))
 (defn pure-call? [(m (ptr Model)) (name Node) (args Node) (names (ArrayList String))] (-> bool)
   (let [f (model/function-named (load m) (tree/text name)) (mut all) (and (>= f 0) (.pure (get (.functions (load m)) f)))]
     (for [a (tree/children args)] (when (not (determined? m a names)) (set! all false)))
     all))
+;;; `args.count`, of the rest of the operands.
+(defn rest-count? [(m (ptr Model)) (first Node) (part Node)] (-> bool)
+  (and (tree/tag? first "name") (and (= (tree/name-of part) "count") (rest-named? m (tree/text first)))))
+(defn rest-named? [(m (ptr Model)) (name String)] (-> bool)
+  (let [(mut found) false] (for [o (.operations (load m))] (for [p (.params o)] (when (and (.rest p) (= (.name p) name)) (set! found true)))) found))
 ;;; Whether a field of this name, of whatever object has one, never changes or is settled; a buffer's
 ;;; room and a text's length never change.
 (defn unchanging? [(m Model) (name String)] (-> bool)
@@ -155,12 +160,16 @@
               (format! (mut out) "(let [(mut {}) {}] " code (.code x))
               (when (tree/tag? g "per") (set! key (word-of g (.type x) code)))
               (when (get (.found keyed) i) (push! (mut words) (word-of g (.type x) code))))
-            (format! (mut out) "(when {} " (guard! (mut s) g)))
+            (let [test (guard! (mut s) g)]
+              (if (and (get (.held keyed) i) (= found ""))
+                  ; A test of the key alone that fails says that the case never fits for it.
+                  (do (format! (mut out) "(if (not {}) (site/remember! site {} {} false 0 0 0) (do " test k key) (set! open (+ open 1)))
+                  (format! (mut out) "(when {} " test))))
         (set! open (+ open 1))))
     (if (!= found "") (format! (mut out) "(return-from :whole {})" (if (raises? c) "-1" found))
         (let [x (run/made! (mut s) (tree/child c 1))]
           (when (.keyed keyed)
-            (format! (mut out) "(site/remember! site {} {}" k key)
+            (format! (mut out) "(site/remember! site {} {} true" k key)
             (for [i (range 0 FOUND)] (format! (mut out) " {}" (if (< i (len words)) (get words i) "0")))
             (push-str! (mut out) ") "))
           (format! (mut out) "(return-from :whole {})" (gives s (tree/child c 1) x))))
@@ -190,17 +199,20 @@
 ;;; to `missed`, as no later case may be tried before what this one finds is known.
 (defn built-case! [(to (mut Out)) (m (ptr Model)) (o Operation) (k i64)] (-> void)
   (let [a (expansion-allocator) c (get (.cases o) k) body (tree/child c 1) (mut refused) false (mut s) (declared m o run/BUILT)
-        keyed (keyed-of m o c) (mut out) (StringBuilder::new a) (mut open) 0 (mut words) 0]
+        keyed (keyed-of m o c) (mut out) (StringBuilder::new a) (mut open) 0 (mut words) 0 (mut given-up) false]
     (set! (.refused s) (p/cast (ptr bool) (mut refused)))
     ; Each operand is given as a value, or as what compiled code knows it to be already.
     (format! (mut out) "(defn build-{}-{} [(b (ptr build/Builder)) " (.name o) k)
-    (for [p (.params o)] (format! (mut out) "(w-{} build/X) " (.name p)))
+    (for [p (.params o)] (if (.rest p) (format! (mut out) "(w-{} (slice build/X)) " (.name p)) (format! (mut out) "(w-{} build/X) " (.name p))))
     (push-str! (mut out) "(found (ptr i64)) (otherwise u32) (missed u32)] (-> build/X) (let [")
-    (for [p (.params o)] (format! (mut out) "v-{} (build/operand b w-{} build/{}) " (.name p) (.name p) (types/built (.type p))))
+    (for [p (.params o)] (if (.rest p) (format! (mut out) "v-{} w-{} " (.name p) (.name p)) (format! (mut out) "v-{} (build/operand b w-{} build/{}) " (.name p) (.name p) (types/built (.type p)))))
     (push-str! (mut out) "]")
+    ; A guard that only the runtime can find out: where the ones before it hold, the runtime does the
+    ; whole operation. Guards do nothing besides finding out, so nothing is done twice.
     (for [i (range 0 (tree/count-of (tree/child c 0)))]
       (let [g (tree/child (tree/child c 0) i)]
         (cond
+          given-up (do)
           (get (.found keyed) i)
             ; Found from the key: what the entry says, of the type it is in the runtime.
             (let [type (run/type-done s (tree/child g 1)) code (run/declare! (mut s) (tree/name-of g) type)]
@@ -211,17 +223,21 @@
           (get (.held keyed) i) (do (guard! (mut s) g) (set! refused false))
           (or (tree/tag? g "known") (tree/tag? g "per"))
             (let [x (run/made! (mut s) (tree/child g 1)) code (run/declare! (mut s) (tree/name-of g) (.type x))]
-              (when refused (tree/fail g "compiled code cannot find this out without the runtime yet"))
-              (format! (mut out) " (let [{} {}]" code (.code x))
-              (when (tree/tag? g "per")
-                (format! (mut out) " (if (site/none? found) (build/leave! b missed) (build/need! b (build/keyed? b {} (site/key-of found)) missed))" code))
-              (set! open (+ open 1)))
+              (if refused
+                  (do (push-str! (mut out) " (build/leave! b missed)") (set! given-up true))
+                  (do (format! (mut out) " (let [{} {}]" code (.code x))
+                      (when (tree/tag? g "per")
+                        (format! (mut out) " (if (site/none? found) (build/leave! b missed) (build/need! b (build/keyed? b {} (site/key-of found)) missed))" code)
+                        (push-str! (mut out) " (when (not (site/fits? found)) (build/leave! b otherwise))"))
+                      (set! open (+ open 1)))))
           :else
             (let [test (guard! (mut s) g)]
-              (when refused (tree/fail g "compiled code cannot test this without the runtime yet"))
-              (format! (mut out) " (build/need! b {} otherwise)" test)))))
-    (let [(mut tried) (run/copy s) x (run/made! (mut tried) body)]
+              (if refused
+                  (do (push-str! (mut out) " (build/leave! b missed)") (set! given-up true))
+                  (format! (mut out) " (build/need! b {} otherwise)" test))))))
+    (let [(mut tried) (run/copy s) x (if given-up (run/made "" (Type::Nothing)) (run/made! (mut tried) body))]
       (cond
+        given-up (push-str! (mut out) " (build/word-of b heap/ABSENT)")
         ; An error is the runtime's to say.
         (raises? c) (push-str! (mut out) " (do (build/leave! b missed) (build/word-of b heap/ABSENT))")
         (not refused)
@@ -229,7 +245,9 @@
         :else
           (do (body-function! (mut to) m o k)
               (format! (mut out) " (build/call! b {} [" (- (len (.called to)) 1))
-              (for [p (.params o)] (format! (mut out) " (build/as-value b v-{} {} {})" (.name p) (truth-word m "True") (truth-word m "False")))
+              (for [p (.params o)]
+                (if (.rest p) (format! (mut out) " (build/words! b v-{}) (build/int b (len v-{}))" (.name p) (.name p))
+                    (format! (mut out) " (build/as-value b v-{} {} {})" (.name p) (truth-word m "True") (truth-word m "False"))))
               (push-str! (mut out) "])"))))
     (for [_ (range 0 open)] (push-str! (mut out) ")"))
     (push-str! (mut out) "))\n")
@@ -242,10 +260,13 @@
   (let [a (expansion-allocator) name (format a "body-{}-{}" (.name o) k) (mut s) (declared m o run/DONE)]
     (push! (mut (.called to)) name)
     (format! (mut (.text to)) "(defn {} :cc (cc/NativeCc::C) [" name)
-    (for [p (.params o)] (format! (mut (.text to)) "(g-{} i64) " (.name p)))
+    (for [p (.params o)] (if (.rest p) (format! (mut (.text to)) "(g-{} (ptr i64)) (count-{} i64) " (.name p) (.name p)) (format! (mut (.text to)) "(g-{} i64) " (.name p))))
     (push-str! (mut (.text to)) "] (-> i64) (let [")
     (for [p (.params o)]
-      (format! (mut (.text to)) "(mut v-{}) {} " (.name p) (if (types/reference? (.type p)) (format a "(heap/object g-{})" (.name p)) (format a "g-{}" (.name p)))))
+      (format! (mut (.text to)) "(mut v-{}) {} " (.name p)
+               (cond (.rest p) (format a "(heap/Words :at g-{} :count count-{})" (.name p) (.name p))
+                     (types/reference? (.type p)) (format a "(heap/object g-{})" (.name p))
+                     :else (format a "g-{}" (.name p)))))
     (format! (mut (.text to)) "site (site/none)] (block :whole {} (unreachable))))\n" (done-case (mut s) o k ""))))
 
 ;;; ---- by number, for whoever does not know the language --------------------------------------------
@@ -295,6 +316,10 @@
       (let [o (get all i)]
         (for [k (range 0 (len (.params o)))]
           (when (.fixed (get (.params o) k)) (format! (mut (.text to)) " (and (= operation {}) (= k {})) true" i k)))))
+    (push-str! (mut (.text to)) " :else false))\n(defn rest? [(operation i64)] (-> bool)\n  (cond")
+    ; Whether the last operand is the rest, of which there may be any number.
+    (for [i (range 0 (len all))]
+      (let [ps (.params (get all i))] (when (and (> (len ps) 0) (.rest (get ps (- (len ps) 1)))) (format! (mut (.text to)) " (= operation {}) true" i))))
     (push-str! (mut (.text to)) " :else false))\n(defn keyed? [(operation i64) (k i64)] (-> bool)\n  (cond")
     (for [i (range 0 (len all))]
       (let [o (get all i)]
@@ -305,21 +330,22 @@
       (let [o (get all i)]
         (for [k (range 0 (built-cases o))]
           (format! (mut (.text to)) "\n    (and (= operation {}) (= k {})) (build-{}-{} b" i k (.name o) k)
-          (for [p (range 0 (len (.params o)))] (format! (mut (.text to)) " (get x {})" p))
+          (for [p (range 0 (len (.params o)))]
+            (if (.rest (get (.params o) p)) (format! (mut (.text to)) " (slice::new (p/index (data x) {}) (- (len x) {}))" p p) (format! (mut (.text to)) " (get x {})" p)))
           (push-str! (mut (.text to)) " found otherwise missed)"))))
     (push-str! (mut (.text to)) "\n    :else (panic \"operation {} has no case {}\" operation k)))\n(defn do-operation [(operation i64) (site (ptr i64)) (x (slice i64))] (-> i64)\n  (cond")
     (for [i (range 0 (len all))]
       (let [o (get all i)]
         (format! (mut (.text to)) "\n    (= operation {}) (op-{} site" i (.name o))
         (for [p (range 0 (len (.params o)))]
-          (if (types/reference? (.type (get (.params o) p))) (format! (mut (.text to)) " (heap/object (get x {}))" p) (format! (mut (.text to)) " (get x {})" p)))
+          (operand! (mut to) (get (.params o) p) p))
         (push-str! (mut (.text to)) ")")))
     (push-str! (mut (.text to)) "\n    :else (panic \"there is no operation {}\" operation)))\n(defn fits [(operation i64) (x (slice i64))] (-> i64)\n  (cond")
     (for [i (range 0 (len all))]
       (let [o (get all i)]
         (format! (mut (.text to)) "\n    (= operation {}) (case-{}" i (.name o))
         (for [p (range 0 (len (.params o)))]
-          (if (types/reference? (.type (get (.params o) p))) (format! (mut (.text to)) " (heap/object (get x {}))" p) (format! (mut (.text to)) " (get x {})" p)))
+          (operand! (mut to) (get (.params o) p) p))
         (push-str! (mut (.text to)) ")")))
     (push-str! (mut (.text to)) "\n    :else (panic \"there is no operation {}\" operation)))\n")
     (push-str! (mut (.text to)) BUILD-OPERATION)
@@ -354,6 +380,12 @@
           (format! (mut (.text to)) "(let [v-{} (build/operand b w build/VALUE)] {}))\n" name (run/test! (mut s) (.body truth)))))))
 (defn built-cases [(o Operation)] (-> i64)
   (- (len (.cases o)) (if (tree/tag? (get (.cases o) (- (len (.cases o)) 1)) "error") 1 0)))
+
+;;; Operand `p` of those in `x`, as its parameter has it.
+(defn operand! [(to (mut Out)) (param Param) (p i64)] (-> void)
+  (cond (.rest param) (format! (mut (.text to)) " (heap/words-from x {})" p)
+        (types/reference? (.type param)) (format! (mut (.text to)) " (heap/object (get x {}))" p)
+        :else (format! (mut (.text to)) " (get x {})" p)))
 
 ;;; The text of any value, by the cases of `show`.
 (defn show! [(to (mut Out)) (m (ptr Model)) (n Node)] (-> void)

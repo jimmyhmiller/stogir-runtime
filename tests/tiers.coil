@@ -10,6 +10,7 @@
 (import "stogir-runtime.engine.site" :as site)
 (import "stogir-runtime.engine.ir" :as ir)
 (import "stogir-runtime.engine.compile" :as compile)
+(import "stogir-runtime.engine.program" :as program)
 (import "operations" :as ops)
 
 (defn begin! [] (-> void)
@@ -99,6 +100,34 @@
       (ir/return! (mut f) a))
     f))
 
+;;; A closure of the function: as Lox has one, of a Function that has the code, and no cells.
+(defn closure [(f ir/Function) (arity i64)] (-> i64)
+  (let [function (heap/make! ops/kind-Function) c (heap/make! ops/kind-Closure)]
+    (store! (heap/word [(ptr heap/Object)] function 0) (heap/no-object))
+    (store! (heap/word [i64] function 1) arity)
+    (store! (heap/word [i64] function 2) (program/code! f))
+    (store! (heap/word [(ptr heap/Object)] c 0) function)
+    (store! (heap/word [heap/Buffer] c 1) (heap/buffer! 0 0))
+    (heap/value c)))
+;;; fib(n) by calling itself through Call, as Lox does: given the closure entered, itself, and n.
+(defn fib [(me (ptr i64))] (-> ir/Function)
+  (let [(mut f) (ir/function "fib" 3) n 2 two (ir/place! (mut f)) small (ir/place! (mut f)) one (ir/place! (mut f))
+        less (ir/place! (mut f)) self (ir/place! (mut f)) a (ir/place! (mut f)) b (ir/place! (mut f))]
+    (ir/constant! (mut f) two (number 2.0))
+    (ir/operate! (mut f) small ops/operation-Less (args n two))
+    (let [big (ir/branch! (mut f) small)]
+      (ir/return! (mut f) n)
+      (ir/to! (mut f) big (ir/here f)))
+    (ir/constant! (mut f) one (number 1.0))
+    (ir/move! (mut f) self 0)
+    (ir/operate! (mut f) less ops/operation-Subtract (args n one))
+    (ir/operate! (mut f) a ops/operation-Call (args self less))
+    (ir/operate! (mut f) less ops/operation-Subtract (args n two))
+    (ir/operate! (mut f) b ops/operation-Call (args self less))
+    (ir/operate! (mut f) a ops/operation-Add (args a b))
+    (ir/return! (mut f) a)
+    f))
+
 ;;; ---- made at random ------------------------------------------------------------------------------------
 (const OPERATIONS [ops/operation-Add ops/operation-Subtract ops/operation-Multiply ops/operation-Divide ops/operation-Less
                    ops/operation-Greater ops/operation-Negate ops/operation-Not ops/operation-Equal])
@@ -145,6 +174,22 @@
       (assert (three-ways! (mut c) (sum) (slice (args heap/ABSENT (number n))))))
     (assert (three-ways! (mut c) (texts) (slice (args heap/ABSENT (string "bc")))))
     (assert (not (three-ways! (mut c) (texts) (slice (args heap/ABSENT (number 1.0))))))))
+
+(deftest functions-call-each-other
+  (begin!)
+  (program/start! (ops/language))
+  (let [(mut c) (compile/compiler (ops/language)) (mut me) 0 f (fib (mut me)) closure (closure f 1)]
+    (for [n [0.0 1.0 2.0 15.0]]
+      (let [(mut given) (list)]
+        (push! (mut given) closure)
+        (push! (mut given) closure)
+        (push! (mut given) (number n))
+        (assert (three-ways! (mut c) f (slice given)))))
+    (let [(mut given) (list)]
+      (push! (mut given) closure)
+      (push! (mut given) closure)
+      (push! (mut given) (number 15.0))
+      (assert (= (heap/number (interpret f (slice given))) 610.0)))))
 
 (deftest random-functions-are-done-alike
   (begin!)

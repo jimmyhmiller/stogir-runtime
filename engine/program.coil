@@ -1,0 +1,61 @@
+;;; The program that runs: its functions, each a word that a language keeps where it says (a field
+;;; of type Code), and how one is entered.
+;;;
+;;; A function is entered with words: the value entered first (a closure, say, whose captured
+;;; variables the code finds there), and then what it is given. They are put where its code reads
+;;; them before it does anything else, so one place is enough for all calls.
+(module stogir-runtime.engine.program)
+(import "coil.alloc" :use [malloc-allocator box!])
+(import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
+(import "coil.var" :use [var-static])
+(import "native-backend.jit.code" :as code)
+(import "stogir-runtime.engine.heap" :as heap :use [Words])
+(import "stogir-runtime.engine.ir" :as ir)
+(import "stogir-runtime.engine.compile" :as compile)
+(import "stogir-runtime.engine.language" :as language :use [Language])
+
+;;; A function of the program, and its code once it has been entered.
+(defstruct Compiled [(function ir/Function) (made bool) (first code/Made)])
+
+(defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64))])
+(def the-program (var-static Program (zeroed Program)))
+(defn program [] (-> (ptr Program)) (field the-program cell))
+(const WORDS 512)
+
+(defn start! [(l Language)] (-> void)
+  (let [p (program)]
+    (set! (.compiler p) (compile/compiler l))
+    (set! (.words p) (p/cast (ptr i64) (heap/memory! (* 8 WORDS))))
+    (set! (.started p) true)))
+
+;;; The word that is `f` to a language.
+(defn code! [(f ir/Function)] (-> i64)
+  (ir/check f)
+  (p/cast i64 (box! (malloc-allocator) Compiled (Compiled :function f :made false :first (zeroed code/Made)))))
+(defn code-of [(word i64)] (-> (ptr Compiled))
+  (when (= word 0) (panic "no code is entered"))
+  (p/cast (ptr Compiled) word))
+
+;;; What function `word` gives, entered with `first` and then `rest`.
+(defn enter! [(word i64) (first (slice i64)) (rest Words)] (-> i64)
+  (let [p (program) c (code-of word) n (+ (len first) (.count rest))]
+    (when (not (.started p)) (panic "a function is entered before the program has begun"))
+    (when (!= n (.params (.function c))) (panic "{} is entered with {} words, and takes {}" (.name (.function c)) n (.params (.function c))))
+    (when (> n WORDS) (panic "a function is entered with {} words, and at most {} can be given" n WORDS))
+    (for [i (range 0 (len first))] (store! (p/index (.words p) i) (get first i)))
+    (for [i (range 0 (.count rest))] (store! (p/index (.words p) (+ (len first) i)) (heap/word-at rest i)))
+    (when (not (.made c))
+      (set! (.first c) (compile/compile! (field p compiler) (.function c) compile/FIRST))
+      (set! (.made c) true))
+    (compile/run (.first c) (.words p))))
+
+;;; A function of the runtime that a language gives its programs, as a word: what it gives for its
+;;; arguments, which are words.
+(defn native [(f (fnptr (cc/NativeCc::C) [(ptr i64) i64] i64))] (-> i64) (p/cast i64 (p/cast (ptr i8) f)))
+(defn native! [(word i64) (first (slice i64)) (rest Words)] (-> i64)
+  (let [p (program) n (+ (len first) (.count rest))]
+    (when (> n WORDS) (panic "a native function is given {} words, and at most {} can be" n WORDS))
+    (for [i (range 0 (len first))] (store! (p/index (.words p) i) (get first i)))
+    (for [i (range 0 (.count rest))] (store! (p/index (.words p) (+ (len first) i)) (heap/word-at rest i)))
+    (let [f (p/cast (fnptr (cc/NativeCc::C) [(ptr i64) i64] i64) (p/cast (ptr i8) word))] (f (.words p) n))))
