@@ -60,6 +60,8 @@
       (Once :names names :classes classes :globals globals))))
 (defn fixed-of [(w Once) (kind i64)] (-> (ArrayList i64))
   (cond (= kind ops/kind-Name) (.names w) (= kind ops/kind-Class) (.classes w) (= kind ops/kind-Global) (.globals w)
+        ; A whole number, or code, which nothing here enters.
+        (= kind -1) (let [(mut small) (list)] (push! (mut small) 0) (push! (mut small) 2) small)
         :else (panic "no fixed operand of kind {} is tried here" kind)))
 
 ;;; ---- a world ---------------------------------------------------------------------------------------------
@@ -96,6 +98,9 @@
 (defn same? [(a i64) (b i64)] (-> bool)
   (cond (= a b) true
         (and (heap/number? a) (heap/number? b)) (and (!= (heap/number a) (heap/number a)) (!= (heap/number b) (heap/number b)))
+        ; A cell is no value of Lox's, and has no text: by what it holds.
+        (and (heap/kind? a ops/kind-Cell) (heap/kind? b ops/kind-Cell))
+          (same? (load (heap/word [i64] (heap/object a) 0)) (load (heap/word [i64] (heap/object b) 0)))
         (and (heap/object? a) (heap/object? b))
           (and (= (.kind (heap/object a)) (.kind (heap/object b))) (text/same? (ops/show a) (ops/show b)))
         :else false))
@@ -119,7 +124,7 @@
     (build/at! b (build/block! b))
     (for [k (range 0 (operands operation))]
       (push! (mut x) (if (ops/fixed? operation k)
-                         (build/object-of b (heap/object (get fixed k)))
+                         (build/word-of b (get fixed k))
                          (build/x build/VALUE (cir/arg! f cop/T-I64 false)))))
     (let [missed (build/cold! b) r (ops/build-operation b operation (slice x) s missed)]
       (cir/ret1! f (.v (build/as-value b r ops/constant-True ops/constant-False)))

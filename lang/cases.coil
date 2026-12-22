@@ -247,7 +247,10 @@
               (format! (mut out) " (build/call! b {} [" (- (len (.called to)) 1))
               (for [p (.params o)]
                 (if (.rest p) (format! (mut out) " (build/words! b v-{}) (build/int b (len v-{}))" (.name p) (.name p))
-                    (format! (mut out) " (build/as-value b v-{} {} {})" (.name p) (truth-word m "True") (truth-word m "False"))))
+                    (if (or (types/reference? (.type p)) (run/word? (.type p)))
+                        (format! (mut out) " (build/as-value b v-{} {} {})" (.name p) (truth-word m "True") (truth-word m "False"))
+                        ; A whole number, or code, is given as its word.
+                        (format! (mut out) " (build/x build/VALUE (.v v-{}))" (.name p)))))
               (push-str! (mut out) "])"))))
     (for [_ (range 0 open)] (push-str! (mut out) ")"))
     (push-str! (mut out) "))\n")

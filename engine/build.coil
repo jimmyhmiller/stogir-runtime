@@ -88,6 +88,8 @@
 (defn operand [(b (ptr Builder)) (a X) (kind i64)] (-> X)
   (cond (= kind (.kind a)) a
         (and (= kind REFERENCE) (= (.kind a) VALUE)) (object b a)
+        ; A fixed operand that is a whole number is given as its word.
+        (and (= kind INT) (= (.kind a) VALUE)) (x INT (.v a))
         (and (= kind VALUE) (!= (.kind a) TRUTH)) (as-value b a 0 0)
         :else (panic "an operand is given as what it cannot be")))
 (defn as-kind [(b (ptr Builder)) (a X) (_ i64)] (-> X) (object b a))

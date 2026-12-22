@@ -37,3 +37,22 @@ show(v)
 fn function_text(f: Function): Bytes = if f.name is Name { "<fn {f.name}>" } else { "<script>" }
 
 native clock() = seconds()
+
+# ---- what the engine makes of the program's functions (engine/meaning.coil) ------------------------
+# A closure of a function's code, with room for the cells of the variables it captures: a variable
+# that a closure captures is in a Cell, wherever it is used.
+op Closure(const code: Code, const name: Name?, const arity: Int, const cells: Int)
+  | => new Closure { function: new Function { name: name, arity: arity, code: code }, cells: array [Cell; cells] }
+op Capture(c, const at: Int, cell)
+  | c: Closure, cell: Cell => { c.cells[at] = cell; c }
+  | error "A closure captures a cell (this is a mistake of the compiler)."
+op Cell(v) | => new Cell { value: v }
+op Captured(c, const at: Int)
+  | c: Closure => c.cells[at]
+  | error "Only a closure has cells (this is a mistake of the compiler)."
+op GetCell(c)
+  | c: Cell => c.value
+  | error "Only a cell has a value (this is a mistake of the compiler)."
+op SetCell(c, v)
+  | c: Cell => { c.value = v; v }
+  | error "Only a cell has a value (this is a mistake of the compiler)."
