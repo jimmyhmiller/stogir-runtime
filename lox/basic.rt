@@ -1,0 +1,29 @@
+# What the operations do that neither call nor look into instances: arithmetic, comparing,
+# printing, and the variables of the whole program.
+
+op Add(a, b)
+  | a: Number, b: Number => a + b
+  | a: String, b: String => new String { bytes: a.bytes + b.bytes }
+  | error "Operands must be two numbers or two strings."
+op Subtract(a, b) | a: Number, b: Number => a - b | error "Operands must be numbers."
+op Multiply(a, b) | a: Number, b: Number => a * b | error "Operands must be numbers."
+op Divide(a, b)   | a: Number, b: Number => a / b | error "Operands must be numbers."
+op Less(a, b)     | a: Number, b: Number => a < b | error "Operands must be numbers."
+op Greater(a, b)  | a: Number, b: Number => a > b | error "Operands must be numbers."
+op Negate(a)      | a: Number => -a | error "Operand must be a number."
+op Not(a)         | => not truth(a)
+op Equal(a, b)
+  | a: Number, b: Number => a == b
+  | a: String, b: String => a.bytes == b.bytes
+  | => a == b
+
+op Print(a) | => print("{a}\n")
+
+# ---- variables of the whole program -----------------------------------------------------
+op GetGlobal(const g: Global)
+  | value = g.value, value is Value => value
+  | error "Undefined variable '{g.name}'."
+op SetGlobal(const g: Global, v)
+  | g.value is Value => { g.value = v; v }
+  | error "Undefined variable '{g.name}'."
+op DefineGlobal(const g: Global, v) | => { g.value = v; v }

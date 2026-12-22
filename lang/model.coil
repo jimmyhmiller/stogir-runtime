@@ -19,23 +19,29 @@
 (defstruct Kind [(name String) (fields (ArrayList Field)) (at Node)])
 (defstruct Param [(name String) (type Type) (fixed bool) (rest bool)])
 ;;; `pure`: what it gives depends on nothing that may change, so it can be remembered.
-(defstruct Function [(name String) (pure bool) (native bool) (params (ArrayList Param)) (gives Type) (body Node) (at Node)])
+(defstruct Function [(name String) (pure bool) (native bool) (given bool) (params (ArrayList Param)) (gives Type) (body Node) (at Node)])
 (defstruct Operation [(name String) (params (ArrayList Param)) (cases (ArrayList Node)) (at Node)])
 
+;;; Another name of an object, for a part that names what the language has as something else.
+(defstruct Same [(name String) (is String) (at Node)])
 (defstruct Model
   [(value String) (number String)                 ; the value's name, and that of its floating-point variant
    (constants (ArrayList String))
-   (objects (ArrayList Kind)) (functions (ArrayList Function)) (operations (ArrayList Operation))
-   (truth (Option Node)) (show (Option Node))
+   (objects (ArrayList Kind)) (same (ArrayList Same)) (functions (ArrayList Function)) (operations (ArrayList Operation))
+   (show (Option Node))
    (fields i64)])                                 ; how many there are in all: each is a kind of memory of its own
 
 (defn list [T] [] (-> (ArrayList T)) (ArrayList::new [T] (expansion-allocator)))
 (defn new [] (-> Model)
-  (Model :value "" :number "" :constants (list [String]) :objects (list [Kind]) :functions (list [Function])
-         :operations (list [Operation]) :truth (None [Node]) :show (None [Node]) :fields 0))
+  (Model :value "" :number "" :constants (list [String]) :objects (list [Kind]) :same (list [Same]) :functions (list [Function])
+         :operations (list [Operation]) :show (None [Node]) :fields 0))
 
 (defn object-named [(m Model) (name String)] (-> i64)
-  (let [(mut at) -1] (for [i (range 0 (len (.objects m)))] (when (= (.name (get (.objects m) i)) name) (set! at i))) at))
+  (let [(mut at) -1]
+    (for [i (range 0 (len (.objects m)))] (when (= (.name (get (.objects m) i)) name) (set! at i)))
+    ; Another name is of an object itself, never of another name.
+    (for [s (.same m)] (when (= (.name s) name) (for [i (range 0 (len (.objects m)))] (when (= (.name (get (.objects m) i)) (.is s)) (set! at i)))))
+    at))
 (defn constant-named [(m Model) (name String)] (-> i64)
   (let [(mut at) -1] (for [i (range 0 (len (.constants m)))] (when (= (get (.constants m) i) name) (set! at i))) at))
 (defn function-named [(m Model) (name String)] (-> i64)
@@ -72,10 +78,18 @@
     (cond
       (tree/tag? item "value") (value! (mut m) item)
       (tree/tag? item "object")
-        (do (when (>= (object-named m (tree/name-of item)) 0) (tree/fail item "there is an object of this name already"))
+        (do (named-once m item)
             (push! (mut (.objects m)) (Kind :name (tree/name-of item) :fields (list [Field]) :at item)))
+      (tree/tag? item "same")
+        (do (named-once m item)
+            (push! (mut (.same m)) (Same :name (tree/name-of item) :is (tree/text (tree/child item 1)) :at item)))
       :else (do))))
 
+(defn named-once [(m Model) (item Node)] (-> void)
+  (let [name (tree/name-of item) (mut known) false]
+    (for [o (.objects m)] (when (= (.name o) name) (set! known true)))
+    (for [s (.same m)] (when (= (.name s) name) (set! known true)))
+    (when known (tree/fail item "there is an object of this name already"))))
 (defn value! [(m (mut Model)) (item Node)] (-> void)
   (when (!= (.value m) "") (tree/fail item "a language has one value"))
   (set! (.value m) (tree/name-of item))
@@ -91,9 +105,12 @@
     (cond
       (tree/tag? item "object") (fields! (mut m) (object-named m (tree/name-of item)) item)
       (or (tree/tag? item "pure") (tree/tag? item "fn")) (function! (mut m) item)
-      (tree/tag? item "native") (function! (mut m) item)
+      (or (tree/tag? item "native") (tree/tag? item "given")) (function! (mut m) item)
       (tree/tag? item "op") (operation! (mut m) item)
-      (tree/tag? item "truth") (set! (.truth m) (Some item))
+      (tree/tag? item "truth")
+        (let [(mut params) (list [Param])]
+          (push! (mut params) (Param :name (tree/name-of item) :type (Type::Any) :fixed false :rest false))
+          (push! (mut (.functions m)) (Function :name "truth" :pure true :native false :given false :params params :gives (Type::Truth) :body (tree/child item 1) :at item)))
       (tree/tag? item "show") (set! (.show m) (Some item))
       :else (do))))
 
@@ -121,7 +138,7 @@
   (let [name (tree/name-of item) gives (tree/part item "gives") last (tree/child item (- (tree/count-of item) 1))]
     (when (>= (function-named m name) 0) (tree/fail item "there is a function of this name already"))
     (push! (mut (.functions m))
-           (Function :name name :pure (tree/tag? item "pure") :native (tree/tag? item "native")
+           (Function :name name :pure (tree/tag? item "pure") :native (tree/tag? item "native") :given (tree/tag? item "given")
                      :params (params-of m (tree/needed item "params"))
                      :gives (cond (tree/tag? item "native") (Type::Any)
                                   :else (match gives (Some [g] (if (> (tree/count-of g) 0) (type-of m (tree/child g 0)) (Type::Nothing))) (None [] (Type::Nothing))))
@@ -138,5 +155,7 @@
   (let [(mut m) (new)]
     (for [f files] (names! (mut m) f))
     (when (= (.value m) "") (tree/fail (get files 0) "nothing says what a value is (value NAME = …)"))
+    (for [s (.same m)]
+      (when (< (object-named m (.name s)) 0) (tree/fail (.at s) (format (expansion-allocator) "there is no object {} (that is no other name)" (.is s)))))
     (for [f files] (meanings! (mut m) f))
     m))

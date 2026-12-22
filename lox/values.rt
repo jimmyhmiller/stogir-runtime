@@ -3,6 +3,8 @@
 value Value = Number: Float | True | False | Nil | object
 
 object String   { bytes: Bytes }
+object Name     { bytes: Bytes, hash: Int }   # the same text is the same Name
+object Owner    = Class                       # whose shapes there are (std/shapes.rt)
 object Function { name: Name?, arity: Int, code: Code }
 object Cell     { var value: Value }
 object Closure  { function: Function, cells: [Cell] }
@@ -20,6 +22,7 @@ show(v)
   | v: False    => "false"
   | v: Nil      => "nil"
   | v: String   => v.bytes
+  | v: Name     => v.bytes
   | v: Function => function_text(v)
   | v: Closure  => function_text(v.function)
   | v: Bound    => function_text(v.method.function)

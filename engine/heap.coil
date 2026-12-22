@@ -106,3 +106,17 @@
   (let [new (buffer! room fill)]
     (for [i (range 0 (min room (.room b)))] (store! (p/index (.at new) i) (load (p/index (.at b) i))))
     new))
+
+;;; ---- the rest of the vocabulary ----------------------------------------------------------------
+;;; The words a description is compiled to that are no operators of Coil's. engine/build.coil has
+;;; all of them too, and makes the instructions for them.
+(defn no? [(x bool)] (-> bool) (= x false))
+(defn is? [(v i64) (what i64)] (-> bool) (= v what))
+;;; Numbers by what they are, all else by what it is.
+(defn equal? [(a i64) (b i64)] (-> bool) (if (and (number? a) (number? b)) (= (number a) (number b)) (= a b)))
+(defn room [(b Buffer)] (-> i64) (.room b))
+(defn length [(b Bytes)] (-> i64) (.length b))
+(defn choose [(t bool) (yes i64) (no i64)] (-> i64) (if t yes no))
+;;; Where compiled code looks for the kind of what is no object: a kind that no object has.
+(def no-kind (var-static i32 (: -1 i32)))
+(defn no-kind-at [] (-> i64) (p/cast i64 (field no-kind cell)))

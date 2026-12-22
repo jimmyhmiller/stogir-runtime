@@ -12,6 +12,7 @@
 (import "stogir-runtime.lang.model" :as model :use [list])
 (import "stogir-runtime.lang.types" :as types)
 (import "stogir-runtime.lang.run" :as run)
+(import "stogir-runtime.lang.cases" :as cases)
 
 (const NOTATION (include-str "runtime.syntax"))
 
@@ -44,9 +45,14 @@
   (let [a (expansion-allocator) (mut files) (list [Node]) (mut out) (StringBuilder::new a)]
     (gather! path text (notation) (mut files))
     (let [(mut m) (model/of-files files)]
-      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n")
+      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"coil.cc\" :as cc)\n")
       (kinds! (mut out) m)
-      (for [f (.functions m)] (push-str! (mut out) (run/function-text (mut m) f)))
+      (for [f (.functions m)] (when (not (.given f)) (push-str! (mut out) (run/function-text (mut m) f))))
+      (let [(mut all) (cases/out)]
+        (match (.show m) (Some [n] (cases/show! (mut all) (mut m) n)) (None [] (do)))
+        (for [o (.operations m)] (cases/operation! (mut all) (mut m) o))
+        (cases/tables! (mut all) m)
+        (push-str! (mut out) (finish! (mut (.text all)))))
       (finish! (mut out)))))
 
 ;;; What each kind of object is made of, for the collector.
@@ -62,4 +68,7 @@
     (let [o (get (.objects m) i) (mut words) 0]
       (for [f (.fields o)] (set! words (+ words (types/words (.type f)))))
       (format! (mut out) "\n  (store! (p/index to {}) (heap/Kind :name \"{}\" :words {} :what (p/cast (ptr i64) words-{})))" i (.name o) words i)))
-  (format! (mut out) ")\n(const KINDS {})\n" (len (.objects m))))
+  (format! (mut out) ")\n(const KINDS {})\n" (len (.objects m)))
+  ; By name, for whoever uses the runtime from outside.
+  (for [i (range 0 (len (.objects m)))] (format! (mut out) "(const kind-{} {})\n" (.name (get (.objects m) i)) i))
+  (for [i (range 0 (len (.constants m)))] (format! (mut out) "(const constant-{} {})\n" (get (.constants m) i) (run/constant-code i))))

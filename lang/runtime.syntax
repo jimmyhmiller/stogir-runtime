@@ -7,7 +7,7 @@ comment Comment;
 
 File = Space @file(Item*) !.;
 Item "a declaration" = Language | Use | Grammar | Recover | Errors | Limit
-     | Value | Object | Pure | Fn | Op | Truth | Show | Native;
+     | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native;
 
 # ---- the language as a whole ------------------------------------------------------
 Language = @language('language' Name);
@@ -22,7 +22,7 @@ Limit    = @limit('limit' 'calls' Number 'error' Template);
 # ---- values and objects -------------------------------------------------------------
 Value   = @value('value' Name '=' Variant ('|' Variant)*);
 Variant = @objects('object') | @boxed(Name ':' Type) | @constant(Name);
-Object  = @object('object' Name '{' (Field (',' Field)* ','?)? '}');
+Object  = @object('object' Name '{' (Field (',' Field)* ','?)? '}') | @same('object' Name '=' Name);
 Field   = @field(@settled('settled')? @changes('var')? Name ':' Type);
 Type    = @nothing('none') | @maybe(Plain '?') | Plain;
 Plain   = @many('[' Type ']') | @type(NameText) Space;
@@ -33,6 +33,8 @@ Fn     = @fn('fn' Signature Body);
 Signature = Name '(' @params(Params?) ')' @gives((':' Type)?);
 Params = Param (',' Param)*;
 Param  = @param(Name ':' Type);
+# What the engine itself does (engine/given.coil), by its name there.
+Given  = @given('given' Signature);
 Native = @native('native' Name '(' @params(Params?) ')' Body);
 Truth  = @truth('truth' '(' Name ')' '=' Expr);
 Show   = @show('show' '(' Name ')' @cases(Case+));

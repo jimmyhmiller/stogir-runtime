@@ -13,3 +13,4 @@ native-backend = { path = "../coil-stogir-declarative/.worktrees/stogir-runtime"
 
 [modules]
 "library" = "tests/library.language"
+"operations" = "tests/operations.language"

@@ -1,0 +1,20 @@
+;;; What the engine does for a language that it cannot say itself: each is named in a description
+;;; with `given`, with its parameters and what it gives (std/given.rt).
+(module stogir-runtime.engine.given)
+(import "coil.cc" :as cc)
+(import "stogir-runtime.engine.heap" :as heap)
+(import "stogir-runtime.engine.text" :as text)
+
+(defstruct Time [(seconds i64) (nanoseconds i64)])
+(extern clock_gettime :cc (cc/NativeCc::C) [i32 (ptr Time)] (-> i32))
+(const MONOTONIC (: 1 i32))
+
+;;; Seconds since some time before the program began.
+(defn seconds [] (-> f64)
+  (let [(mut t) (Time :seconds 0 :nanoseconds 0)]
+    (when (!= (clock_gettime MONOTONIC (mut t)) (: 0 i32)) (panic "the time cannot be read"))
+    (+ (cast f64 (.seconds t)) (/ (cast f64 (.nanoseconds t)) 1000000000.0))))
+
+;;; A number as C's printf writes it with %g.
+(defn number_text [(x f64)] (-> heap/Bytes) (text/number x))
+(defn print [(b heap/Bytes)] (-> void) (text/print! b))

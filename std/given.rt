@@ -1,0 +1,5 @@
+# What the engine does itself (engine/given.coil), for any language to use.
+given seconds(): Float
+given number_text(x: Float): Bytes
+# Writes the text to the standard output.
+given print(text: Bytes)

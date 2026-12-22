@@ -26,9 +26,10 @@
   (let [at (room 24)] (made at (cast i64 (snprintf (p/cast (ptr i8) at) 24 c"%lld" n)))))
 (defn number [(x f64)] (-> Bytes)
   (let [at (room 32)] (made at (cast i64 (snprintf (p/cast (ptr i8) at) 32 c"%g" x)))))
-(defn print! [(b Bytes)] (-> void)
+(defn print! [(b Bytes)] (-> void) (print-to! (: 1 i32) b))
+(defn print-to! [(file i32) (b Bytes)] (-> void)
   (let [(mut done) 0]
     (while (< done (.length b))
-      (let [n (write (: 1 i32) (p/index (.at b) done) (- (.length b) done))]
+      (let [n (write file (p/index (.at b) done) (- (.length b) done))]
         (when (<= n 0) (panic "the program's output cannot be written"))
         (set! done (+ done n))))))
