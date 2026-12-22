@@ -1,0 +1,157 @@
+;;; Functions of the IR (engine/ir.coil) of tests/operations.language's operations, done three
+;;; ways: by going through their instructions here, and as first and better code (engine/compile.coil).
+;;; Better code is made after first code has run, so that sites remember what it found. All give the same.
+(module stogir-runtime.tests.tiers)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "stogir-runtime.engine.heap" :as heap)
+(import "stogir-runtime.engine.text" :as text)
+(import "stogir-runtime.engine.site" :as site)
+(import "stogir-runtime.engine.ir" :as ir)
+(import "stogir-runtime.engine.compile" :as compile)
+(import "operations" :as ops)
+
+(defn begin! [] (-> void)
+  (let [kinds (p/cast (ptr heap/Kind) (heap/malloc (* ops/KINDS (sizeof heap/Kind))))]
+    (ops/describe-kinds! kinds)
+    (heap/start! kinds)))
+(defn list [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
+(defn number [(x f64)] (-> i64) (heap/bits x))
+(defn string [(s String)] (-> i64)
+  (let [o (heap/make! ops/kind-String)] (store! (heap/word [heap/Bytes] o 0) (text/of s)) (heap/value o)))
+
+;;; ---- going through the instructions ----------------------------------------------------------------
+;;; What the function gives, or ABSENT where an operation of it is an error.
+(defn interpret [(f ir/Function) (given (slice i64))] (-> i64)
+  (let [(mut places) (list) (mut pc) 0 (mut result) heap/ABSENT (mut going) true]
+    (for [k (range 0 (.places f))] (push! (mut places) (if (< k (.params f)) (get given k) heap/ABSENT)))
+    (while going
+      (let [i (get (.code f) pc) o (.op i)]
+        (set! pc (+ pc 1))
+        (cond
+          (= o ir/CONSTANT) (set! (mut places) (.to i) (.word i))
+          (= o ir/MOVE) (set! (mut places) (.to i) (get places (.a i)))
+          (= o ir/OPERATE)
+            (let [(mut x) (list)]
+              (for [j (range 0 (len (.args i)))]
+                (push! (mut x) (if (ops/fixed? (.a i) j) (get (.args i) j) (get places (get (.args i) j)))))
+              (if (< (ops/fits (.a i) (slice x)) 0)
+                  (set! going false)
+                  (set! (mut places) (.to i) (ops/do-operation (.a i) (.site i) (slice x)))))
+          (= o ir/BRANCH) (when (not (ops/fn-truth (get places (.a i)))) (set! pc (.b i)))
+          (= o ir/JUMP) (set! pc (.a i))
+          :else (do (set! result (get places (.a i))) (set! going false)))))
+    result))
+
+;;; Whether two results are the same: a number by its bits or as NaN, an object by its kind and what it shows.
+(defn same? [(a i64) (b i64)] (-> bool)
+  (cond (= a b) true
+        (and (heap/number? a) (heap/number? b)) (and (!= (heap/number a) (heap/number a)) (!= (heap/number b) (heap/number b)))
+        (and (heap/object? a) (heap/object? b))
+          (and (= (.kind (heap/object a)) (.kind (heap/object b))) (text/same? (ops/show a) (ops/show b)))
+        :else false))
+
+;;; Done all three ways, with these words given; false where it is an error, and so not done compiled.
+(defn three-ways! [(c (ptr compile/Compiler)) (f ir/Function) (given (slice i64))] (-> bool)
+  (let [expected (interpret f given)]
+    (if (= expected heap/ABSENT)
+        false
+        (let [first (compile/compile! c f compile/FIRST) (mut words) (list)]
+          (for [v given] (push! (mut words) v))
+          (let [r (compile/run first (data (slice words)))]
+            (when (not (same? r expected)) (ir/show f) (panic "{}: first code gives {}, and the instructions {}" (.name f) r expected)))
+          (let [better (compile/compile! c f compile/BETTER) r (compile/run better (data (slice words)))]
+            (when (not (same? r expected)) (ir/show f) (panic "{}: better code gives {}, and the instructions {}" (.name f) r expected)))
+          true))))
+
+(defn args [(a i64) (b i64)] (-> (ArrayList i64)) (let [(mut x) (list)] (push! (mut x) a) (push! (mut x) b) x))
+(defn arg [(a i64)] (-> (ArrayList i64)) (let [(mut x) (list)] (push! (mut x) a) x))
+
+;;; ---- written here --------------------------------------------------------------------------------------
+;;; 0 + 1 + … + (n - 1), of n given in place 1.
+(defn sum [] (-> ir/Function)
+  (let [(mut f) (ir/function "sum" 2) total (ir/place! (mut f)) i (ir/place! (mut f)) one (ir/place! (mut f)) more (ir/place! (mut f))]
+    (ir/constant! (mut f) total (number 0.0))
+    (ir/constant! (mut f) i (number 0.0))
+    (ir/constant! (mut f) one (number 1.0))
+    (let [top (ir/here f)]
+      (ir/operate! (mut f) more ops/operation-Less (args i 1))
+      (let [out (ir/branch! (mut f) more)]
+        (ir/operate! (mut f) total ops/operation-Add (args total i))
+        (ir/operate! (mut f) i ops/operation-Add (args i one))
+        (let [back (ir/jump! (mut f))] (ir/to! (mut f) back top))
+        (ir/to! (mut f) out (ir/here f))))
+    (ir/return! (mut f) total)
+    f))
+;;; Texts joined, and compared with one written down.
+(defn texts [] (-> ir/Function)
+  (let [(mut f) (ir/function "texts" 2) a (ir/place! (mut f)) b (ir/place! (mut f)) same (ir/place! (mut f))]
+    (ir/constant! (mut f) a (string "a"))
+    (ir/operate! (mut f) b ops/operation-Add (args a 1))
+    (ir/operate! (mut f) b ops/operation-Add (args b a))
+    (ir/constant! (mut f) a (string "abca"))
+    (ir/operate! (mut f) same ops/operation-Equal (args a b))
+    (ir/operate! (mut f) same ops/operation-Not (arg same))
+    (let [out (ir/branch! (mut f) same)]
+      (ir/return! (mut f) b)
+      (ir/to! (mut f) out (ir/here f))
+      (ir/return! (mut f) a))
+    f))
+
+;;; ---- made at random ------------------------------------------------------------------------------------
+(const OPERATIONS [ops/operation-Add ops/operation-Subtract ops/operation-Multiply ops/operation-Divide ops/operation-Less
+                   ops/operation-Greater ops/operation-Negate ops/operation-Not ops/operation-Equal])
+;;; Numbers at random, xorshift, from a seed.
+(defstruct Rng [(state u64)])
+(defn pick [(r (mut Rng)) (n i64)] (-> i64)
+  (let [(mut x) (.state r)]
+    (set! x (^ x (<< x (: 13 u64))))
+    (set! x (^ x (>> x (: 7 u64))))
+    (set! x (^ x (<< x (: 17 u64))))
+    (set! (.state r) x)
+    (cast i64 (% (>> x (: 1 u64)) (cast u64 n)))))
+(defn words [] (-> (ArrayList i64))
+  (let [(mut all) (list)]
+    (for [x [0.0 1.0 2.5 -3.0 1.0e300]] (push! (mut all) (number x)))
+    (for [k [ops/constant-True ops/constant-False ops/constant-Nil]] (push! (mut all) k))
+    (push! (mut all) (string "x"))
+    (push! (mut all) (string ""))
+    all))
+;;; Of six places, two given and then each set; branches go forward only, so it ends.
+(defn random! [(r (mut Rng)) (n i64) (w (slice i64))] (-> ir/Function)
+  (let [(mut f) (ir/function "random" 2) (mut pending) (list)]
+    (for [_ (range 0 4)] (ir/place! (mut f)) (do))
+    ; Every place has a value from the start, numbers mostly, as most operations are of them.
+    (for [k (range 2 6)] (ir/constant! (mut f) k (get w (pick (mut r) (if (= (pick (mut r) 3) 0) (len w) 5)))))
+    (for [_ (range 0 n)]
+      (let [what (pick (mut r) 10) to (pick (mut r) 6)]
+        (cond
+          (< what 2) (ir/constant! (mut f) to (get w (pick (mut r) (len w))))
+          (< what 3) (ir/move! (mut f) to (pick (mut r) 6))
+          (< what 9)
+            (let [operation (get OPERATIONS (pick (mut r) (len OPERATIONS))) (mut x) (list)]
+              (for [_ (range 0 (ops/operands-of operation))] (push! (mut x) (pick (mut r) 6)))
+              (ir/operate! (mut f) to operation x))
+          :else (push! (mut pending) (ir/branch! (mut f) (pick (mut r) 6))))))
+    (for [at pending] (ir/to! (mut f) at (+ at 1 (pick (mut r) (- (ir/here f) at)))))
+    (ir/return! (mut f) (pick (mut r) 6))
+    f))
+
+(deftest written-functions-are-done-alike
+  (begin!)
+  (let [(mut c) (compile/compiler (ops/language))]
+    (for [n [0.0 1.0 10.0 1000.0]]
+      (assert (three-ways! (mut c) (sum) (slice (args heap/ABSENT (number n))))))
+    (assert (three-ways! (mut c) (texts) (slice (args heap/ABSENT (string "bc")))))
+    (assert (not (three-ways! (mut c) (texts) (slice (args heap/ABSENT (number 1.0))))))))
+
+(deftest random-functions-are-done-alike
+  (begin!)
+  (let [(mut c) (compile/compiler (ops/language)) (mut r) (Rng :state (: 0x9E3779B97F4A7C15 u64)) w (words) (mut done) 0 (mut erred) 0]
+    (for [_ (range 0 1500)]
+      (let [f (random! (mut r) (+ 1 (pick (mut r) 30)) (slice w))
+            given (args heap/ABSENT (get w (pick (mut r) (len w))))]
+        (if (three-ways! (mut c) f (slice given)) (set! done (+ done 1)) (set! erred (+ erred 1)))))
+    (println "{} done, {} erred and were left" done erred)
+    (assert (> done 150))))

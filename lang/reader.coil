@@ -45,7 +45,7 @@
   (let [a (expansion-allocator) (mut files) (list [Node]) (mut out) (StringBuilder::new a)]
     (gather! path text (notation) (mut files))
     (let [(mut m) (model/of-files files)]
-      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"coil.cc\" :as cc)\n")
+      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"coil.cc\" :as cc)\n")
       (kinds! (mut out) m)
       (for [f (.functions m)] (when (not (.given f)) (push-str! (mut out) (run/function-text (mut m) f))))
       (let [(mut all) (cases/out)]

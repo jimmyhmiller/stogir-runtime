@@ -1,0 +1,114 @@
+;;; A function of the IR (engine/ir.coil) as code, at a level: first code (0) does each operation
+;;; in the runtime, which remembers at the operation's site what it found; better code (2) does
+;;; the cases themselves, for what the site remembers, and the operation in the runtime where
+;;; that is not enough.
+;;;
+;;; Compiled code takes the address of its given words and gives a value. Each place is a variable
+;;; of the compile, so in a register; each value in one is tracked, so that a collector finds it
+;;; at every call of the runtime (native/cir-maps.pass).
+(module stogir-runtime.engine.compile)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
+(import "coil.math" :use [max])
+(import "coil.string" :use [format])
+(import "native.cir" :as cir)
+(import "native.cir-maps" :as cir-maps)
+(import "native.cir-ops" :as cop)
+(import "native-backend.jit.code" :as code)
+(import "stogir-runtime.engine.heap" :as heap)
+(import "stogir-runtime.engine.build" :as build)
+(import "stogir-runtime.engine.ir" :as ir)
+(import "stogir-runtime.engine.language" :as language :use [Language])
+
+(const FIRST 0)
+(const BETTER 2)
+;;; The kind of every tracked value, to the maps: a value.
+(const VALUE (: 1 u32))
+
+;;; What compiles, for one thread: the language, and the symbols of what its code calls.
+(defstruct Compiler [(language Language) (maker (ptr code/Maker)) (runtime (ArrayList u32)) (operate u32)])
+(defn compiler [(l Language)] (-> Compiler)
+  (let [m (code/maker) (mut runtime) (ArrayList::new [u32] (malloc-allocator)) called (.called l)]
+    (for [i (range 0 (.calls l))]
+      (push! (mut runtime) (code/name! m (format (malloc-allocator) "runtime-{}" i) (p/cast u64 (called i)))))
+    (Compiler :language l :maker m :runtime runtime :operate (code/name! m "operate" (p/cast u64 (p/cast (ptr i8) (.operate l)))))))
+
+(defstruct Compile [(b (ptr build/Builder)) (c (ptr Compiler)) (f ir/Function) (places (ArrayList u32)) (blocks (ArrayList u32)) (level i64)])
+;;; Whether operand `j` of operation `operation` is fixed: a word in the instruction.
+(defn fixed? [(k (ptr Compile)) (operation i64) (j i64)] (-> bool) (let [is (.fixed (.language (.c k)))] (is operation j)))
+(defn use [(k (ptr Compile)) (place i64)] (-> u32) (cir/use-var! (.f (.b k)) (get (.places k) place)))
+(defn def! [(k (ptr Compile)) (place i64) (v u32)] (-> void)
+  (cir-maps/track! (.maps (.b k)) v VALUE)
+  (cir/def-var! (.f (.b k)) (get (.places k) place) v))
+
+;;; Operation `i` in the runtime: its operands in words on the stack.
+(defn operate! [(k (ptr Compile)) (i ir/Instruction)] (-> u32)
+  (let [b (.b k) f (.f b) n (len (.args i)) words (cir/alloca! f (* 8 (max n 1)) 8)]
+    (for [j (range 0 n)]
+      (let [v (if (fixed? k (.a i) j) (cir/iconst! f (get (.args i) j)) (use k (get (.args i) j)))]
+        (cir/store-mem! f words v (* 8 j) 8)
+        (do)))
+    (build/runtime! b (.operate (.c k)) [(cir/iconst! f (.a i)) (cir/iconst! f (p/cast i64 (.site i))) words (cir/iconst! f n)])))
+
+;;; The same, by its cases, for what its site remembers.
+(defn cases! [(k (ptr Compile)) (i ir/Instruction)] (-> u32)
+  (let [b (.b k) f (.f b) l (.language (.c k)) (mut x) (ArrayList::new [build/X] (malloc-allocator))
+        missed (build/cold! b) done (build/meeting! b)]
+    (for [j (range 0 (len (.args i)))]
+      (push! (mut x) (if (fixed? k (.a i) j) (build/word-of b (get (.args i) j)) (build/x build/VALUE (use k (get (.args i) j))))))
+    (let [build-operation (.build-operation l) r (build-operation b (.a i) (data (slice x)) (len x) (.site i) missed)]
+      (build/give! b done r)
+      (build/at! b missed)
+      (build/give! b done (build/x build/VALUE (operate! k i)))
+      (build/at! b done)
+      (free! (mut x))
+      (.v (build/met b done)))))
+
+;;; Whether the instruction after it is next.
+(defn instruction! [(k (ptr Compile)) (pc i64)] (-> bool)
+  (let [b (.b k) f (.f b) i (get (.code (.f k)) pc) o (.op i)]
+    (cond
+      (= o ir/CONSTANT) (def! k (.to i) (cir/iconst! f (.word i)))
+      (= o ir/MOVE) (def! k (.to i) (use k (.a i)))
+      (= o ir/OPERATE) (def! k (.to i) (if (= (.level k) BETTER) (cases! k i) (operate! k i)))
+      (= o ir/BRANCH)
+        (let [truth (.build-truth (.language (.c k))) t (truth b (build/x build/VALUE (use k (.a i))))]
+          (cir/condbr! f (.v t) (get (.blocks k) (+ pc 1)) (get (.blocks k) (.b i))))
+      (= o ir/JUMP) (cir/br! f (get (.blocks k) (.a i)))
+      (= o ir/RETURN) (cir/ret1! f (use k (.a i)))
+      :else (panic "{}: instruction {} is of no kind" (.name (.f k)) pc))
+    (not (or (= o ir/BRANCH) (or (= o ir/JUMP) (= o ir/RETURN))))))
+
+(defn compile! [(c (ptr Compiler)) (g ir/Function) (level i64)] (-> code/Made)
+  (ir/check g)
+  (let [heap (malloc-allocator) (mut func) (cir/Func::new) f (p/cast (ptr cir/Func) (mut func))
+        maps (code/mapping! (.maker c) f level)
+        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps)
+        (mut k) (Compile :b (p/cast (ptr build/Builder) (mut builder)) :c c :f g :places (ArrayList::new [u32] heap)
+                         :blocks (ArrayList::new [u32] heap) :level level)
+        kp (p/cast (ptr Compile) (mut k))]
+    (cir/reset! f (.name g))
+    (build/at! (.b k) (build/block! (.b k)))
+    (let [words (cir/arg! f cop/T-I64 false)]
+      (for [place (range 0 (.places g))]
+        (push! (mut (.places k)) (cir/new-var! f cop/T-I64))
+        (def! kp place (if (< place (.params g)) (cir/load-mem! f cop/T-I64 words (* 8 place) 8 false) (cir/iconst! f heap/ABSENT)))))
+    (for [_ (range 0 (ir/here g))] (push! (mut (.blocks k)) (build/block! (.b k))))
+    (cir/br! f (get (.blocks k) 0))
+    (for [pc (range 0 (ir/here g))]
+      (build/at! (.b k) (get (.blocks k) pc))
+      (when (instruction! kp pc) (cir/br! f (get (.blocks k) (+ pc 1)))))
+    (cir/finish! f)
+    (cir-maps/params! maps)
+    (cir-maps/check! maps)
+    (let [made (code/make! (.maker c) f level)]
+      (cir/func-free! f)
+      (free! (mut (.places k)))
+      (free! (mut (.blocks k)))
+      made)))
+
+;;; What the code gives for these words.
+(defn run [(made code/Made) (words (ptr i64))] (-> i64)
+  (let [go (p/cast (fnptr (cc/NativeCc::C) [(ptr i64)] i64) (p/cast (ptr u8) (.at made)))] (go words)))

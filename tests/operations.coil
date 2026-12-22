@@ -108,7 +108,7 @@
 ;;; a function of its other operands.
 (defn operation! [(c (ptr Compiled)) (operation i64) (fixed (slice i64)) (s (ptr i64)) (level i64)] (-> code/Made)
   (let [(mut func) (cir/Func::new) f (p/cast (ptr cir/Func) (mut func))
-        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes ops/constant-True :no ops/constant-False)
+        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes ops/constant-True :no ops/constant-False :maps (build/no-maps))
         b (p/cast (ptr build/Builder) (mut builder))
         (mut x) (ArrayList::new [build/X] (malloc-allocator))]
     (cir/reset! f "function")

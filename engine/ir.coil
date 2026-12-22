@@ -1,0 +1,81 @@
+;;; A language's functions as the engine has them: numbered places, each holding a value, and
+;;; instructions over them. What the meanings of a grammar say becomes this (lang/meaning); every
+;;; tier is made from it.
+;;;
+;;; An operation is one of the language's, by number (lang/cases.coil `operation-NAME`), with a site
+;;; of its own. Its fixed operands are words in the instruction; the others are places.
+(module stogir-runtime.engine.ir)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "stogir-runtime.engine.site" :as site)
+
+(const CONSTANT 0)   ; to = word
+(const MOVE 1)       ; to = a
+(const OPERATE 2)    ; to = operation a of args, at site
+(const BRANCH 3)     ; on, where a is true by the language's truth; to b where it is not
+(const JUMP 4)       ; to a
+(const RETURN 5)     ; a
+
+(defstruct Instruction [(op i64) (to i64) (a i64) (b i64) (word i64) (args (ArrayList i64)) (site (ptr i64))])
+;;; The first `params` places are what it is given.
+(defstruct Function [(name String) (params i64) (places i64) (code (ArrayList Instruction))])
+
+(defn function [(name String) (params i64)] (-> Function)
+  (Function :name name :params params :places params :code (ArrayList::new [Instruction] (malloc-allocator))))
+(defn none [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
+(defn instruction [(op i64) (to i64) (a i64) (b i64)] (-> Instruction)
+  (Instruction :op op :to to :a a :b b :word 0 :args (none) :site (site/none)))
+
+;;; ---- making one ----------------------------------------------------------------------------------
+(defn place! [(f (mut Function))] (-> i64) (let [p (.places f)] (set! (.places f) (+ p 1)) p))
+(defn here [(f Function)] (-> i64) (len (.code f)))
+(defn add! [(f (mut Function)) (i Instruction)] (-> i64) (let [at (here f)] (push! (mut (.code f)) i) at))
+
+(defn constant! [(f (mut Function)) (to i64) (word i64)] (-> void)
+  (let [(mut i) (instruction CONSTANT to 0 0)] (set! (.word i) word) (add! (mut f) i) (do)))
+(defn move! [(f (mut Function)) (to i64) (from i64)] (-> void) (add! (mut f) (instruction MOVE to from 0)) (do))
+;;; `args` has a place for each operand, or the word itself where the operand is fixed.
+(defn operate! [(f (mut Function)) (to i64) (operation i64) (args (ArrayList i64))] (-> void)
+  (let [(mut i) (instruction OPERATE to operation 0)]
+    (set! (.args i) args)
+    (set! (.site i) (site/site!))
+    (add! (mut f) i)
+    (do)))
+;;; A branch or jump whose target is set later (`to!`).
+(defn branch! [(f (mut Function)) (on i64)] (-> i64) (add! (mut f) (instruction BRANCH 0 on -1)))
+(defn jump! [(f (mut Function))] (-> i64) (add! (mut f) (instruction JUMP 0 -1 0)))
+(defn to! [(f (mut Function)) (at i64) (target i64)] (-> void)
+  (let [i (get (.code f) at)]
+    (cond (= (.op i) BRANCH) (set! (.b (elem (mut (.code f)) at)) target)
+          (= (.op i) JUMP) (set! (.a (elem (mut (.code f)) at)) target)
+          :else (panic "instruction {} goes nowhere else" at))))
+(defn return! [(f (mut Function)) (from i64)] (-> void) (add! (mut f) (instruction RETURN 0 from 0)) (do))
+
+(defn place [(f Function) (p i64)] (-> void) (when (or (< p 0) (>= p (.places f))) (panic "{}: there is no place {}" (.name f) p)))
+;;; Whether each target is an instruction, each place one there is, and the last instruction goes elsewhere.
+(defn check [(f Function)] (-> void)
+  (let [n (here f)]
+    (when (= n 0) (panic "{} does nothing" (.name f)))
+    (for [k (range 0 n)]
+      (let [i (get (.code f) k)]
+        (cond (= (.op i) CONSTANT) (place f (.to i))
+              (= (.op i) MOVE) (do (place f (.to i)) (place f (.a i)))
+              (= (.op i) OPERATE) (place f (.to i))
+              (= (.op i) BRANCH) (do (place f (.a i)) (when (or (< (.b i) 0) (>= (.b i) n)) (panic "{}: instruction {} branches nowhere" (.name f) k)))
+              (= (.op i) JUMP) (when (or (< (.a i) 0) (>= (.a i) n)) (panic "{}: instruction {} jumps nowhere" (.name f) k))
+              (= (.op i) RETURN) (place f (.a i))
+              :else (panic "{}: instruction {} is of no kind" (.name f) k))))
+    (let [last (.op (get (.code f) (- n 1)))]
+      (when (not (or (= last JUMP) (= last RETURN))) (panic "{} runs past its end" (.name f))))))
+
+(defn show [(f Function)] (-> void)
+  (println "{} ({} given, {} places):" (.name f) (.params f) (.places f))
+  (for [k (range 0 (here f))]
+    (let [i (get (.code f) k)]
+      (cond (= (.op i) CONSTANT) (println "  {}: p{} = {}" k (.to i) (.word i))
+            (= (.op i) MOVE) (println "  {}: p{} = p{}" k (.to i) (.a i))
+            (= (.op i) OPERATE) (println "  {}: p{} = operation {} of {} operands" k (.to i) (.a i) (len (.args i)))
+            (= (.op i) BRANCH) (println "  {}: unless p{} to {}" k (.a i) (.b i))
+            (= (.op i) JUMP) (println "  {}: to {}" k (.a i))
+            (= (.op i) RETURN) (println "  {}: give p{}" k (.a i))
+            :else (println "  {}: ?" k)))))

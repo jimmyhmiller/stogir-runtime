@@ -11,11 +11,14 @@
 (import "coil.primitive" :as p)
 (import "native.cir" :as cir)
 (import "native.cir-ops" :as cop)
+(import "native.cir-maps" :as cir-maps)
 (import "stogir-runtime.engine.heap" :as heap)
 
 ;;; `runtime` has the symbol of each function of the runtime that compiled code calls, by its number;
-;;; `yes` and `no` are the values a truth is.
-(defstruct Builder [(f (ptr cir/Func)) (runtime (ptr u32)) (yes i64) (no i64)])
+;;; `yes` and `no` are the values a truth is. Where there are `maps`, each call of the runtime is a
+;;; site of them, where a collector may look at what the code holds.
+(defstruct Builder [(f (ptr cir/Func)) (runtime (ptr u32)) (yes i64) (no i64) (maps (ptr cir-maps/Maps))])
+(defn no-maps [] (-> (ptr cir-maps/Maps)) (p/cast (ptr cir-maps/Maps) 0))
 
 ;;; What something is in a register.
 (const INT 0)
@@ -156,18 +159,25 @@
 (defn leave! [(b (ptr Builder)) (to u32)] (-> void)
   (cir/br! (.f b) to)
   (at! b (block! b)))
-(defn call! [(b (ptr Builder)) (number i64) (args (slice X))] (-> X)
+;;; What the function of the runtime that `symbol` names gives for these words.
+(defn runtime! [(b (ptr Builder)) (symbol u32) (args (slice u32))] (-> u32)
   (let [a (malloc-allocator) (mut all) (ArrayList::new [u32] a) (mut flags) (ArrayList::new [u32] a) (mut types) (ArrayList::new [u8] a)]
-    (for [y args]
-      (when (or (= (.kind y) PAIR) (= (.kind y) FLOAT)) (panic "compiled code gives the runtime whole words only"))
-      (push! (mut all) (.v y))
-      (push! (mut flags) (: 0 u32)))
+    (for [y args] (push! (mut all) y) (push! (mut flags) (: 0 u32)))
     (push! (mut types) (cast u8 cop/T-I64))
-    (let [v (cir/call! (.f b) (p/load (p/index (.runtime b) number)) (cir/none) (p/cast (ptr (ArrayList u32)) (mut all))
-                       (p/cast (ptr (ArrayList u32)) (mut flags)) (p/cast (ptr (ArrayList u8)) (mut types)) false)]
+    (let [v (cir/call! (.f b) symbol (cir/none) (p/cast (ptr (ArrayList u32)) (mut all)) (p/cast (ptr (ArrayList u32)) (mut flags))
+                       (p/cast (ptr (ArrayList u8)) (mut types)) false)]
+      (when (!= (p/cast i64 (.maps b)) 0) (cir-maps/site! (.maps b) v) (do))
       (free! (mut all))
       (free! (mut flags))
       (free! (mut types))
+      v)))
+(defn call! [(b (ptr Builder)) (number i64) (args (slice X))] (-> X)
+  (let [(mut all) (ArrayList::new [u32] (malloc-allocator))]
+    (for [y args]
+      (when (or (= (.kind y) PAIR) (= (.kind y) FLOAT)) (panic "compiled code gives the runtime whole words only"))
+      (push! (mut all) (.v y)))
+    (let [v (runtime! b (p/load (p/index (.runtime b) number)) (slice all))]
+      (free! (mut all))
       (x VALUE v))))
 
 ;;; ---- sites ------------------------------------------------------------------------------------------
