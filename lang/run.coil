@@ -323,17 +323,39 @@
       (made (if (built? s) (if (types/reference? gives) (format a "(build/object-of b {})" as) (format a "(build/word-of b {})" as)) as) gives))))
 
 ;;; `enter f(…)`: what the code of `f` gives, given `f` and the arguments (engine/program.coil).
+;;; Compiled code calls the code itself (engine/build.coil `enter!`), where `enters` says which it
+;;; is with what compiled code can do in place.
 (defn enter! [(s (mut Scope)) (n Node)] (-> Made)
-  (done-only s n "entering a function")
   (let [a (expansion-allocator) post (inner (tree/child n 0)) count (tree/count-of post)]
     (when (or (not (tree/tag? post "post")) (not (tree/tag? (tree/child post (- count 1)) "args"))) (tree/fail n "what is entered is given its arguments"))
     (let [callee (post-to! (mut s) post (- count 1)) k (object-number (.type callee)) m (load (.m s))]
       (when (< k 0) (tree/fail n "only an object is entered"))
       (let [f (model/function-named m (format a "enters_{}" (.name (get (.objects m) k))))]
         (when (< f 0) (tree/fail n (format a "nothing says what entering a {} runs (enters)" (.name (get (.objects m) k)))))
-        (made (format a "(program/enter! (fn-enters_{} {}) {})" (.name (get (.objects m) k)) (.code callee)
-                      (words-after! (mut s) (tree/child post (- count 1)) (does s "value" (.code callee))))
-              (Type::Any))))))
+        (if (built? s)
+            (let [enters (get (.functions m) f) (mut own) (scope (.m s) (.gives enters))]
+              (set! (.way own) (.way s))
+              (set! (.refused own) (.refused s))
+              (push! (mut (.names own)) (Name :name (.name (get (.params enters) 0)) :code (.code callee) :type (.type callee) :held (.type callee)))
+              (let [code (made! (mut own) (.body enters))]
+                (made (format a "(build/enter! b {} {})" (.code code) (built-words! (mut s) (tree/child post (- count 1)) (does s "value" (.code callee))))
+                      (Type::Any))))
+            (made (format a "(program/enter! (fn-enters_{} {}) {})" (.name (get (.objects m) k)) (.code callee)
+                          (words-after! (mut s) (tree/child post (- count 1)) (does s "value" (.code callee))))
+                  (Type::Any)))))))
+;;; The same as `words-after!`, of compiled code: the values one by one, and then the rest.
+(defn built-words! [(s (mut Scope)) (args Node) (before String)] (-> String)
+  (let [a (expansion-allocator) given (tree/children args) (mut first) (StringBuilder::new a) (mut rest) "(slice::new (p/cast (ptr build/X) 0) 0)"]
+    (push-str! (mut first) before)
+    (for [i (range 0 (len given))]
+      (let [g (get given i)]
+        (if (tree/tag? g "spread")
+            (let [x (look s (tree/child g 0))]
+              (when (!= i (- (len given) 1)) (tree/fail g "the rest comes last"))
+              (when (not (types/same? (.type x) (Type::Words))) (tree/fail g "only the rest of the operands is spread"))
+              (set! rest (.code x)))
+            (format! (mut first) " {}" (wanted! (mut s) g (Type::Any))))))
+    (format a "[{}] {}" (finish! (mut first)) rest)))
 
 ;;; `again Op(…)`: what another operation gives, done here as the runtime does it.
 (defn again! [(s (mut Scope)) (n Node)] (-> Made)

@@ -166,11 +166,14 @@
   (cir/br! (.f b) to)
   (at! b (block! b)))
 ;;; What the function of the runtime that `symbol` names gives for these words.
-(defn runtime! [(b (ptr Builder)) (symbol u32) (args (slice u32))] (-> u32)
+(defn runtime! [(b (ptr Builder)) (symbol u32) (args (slice u32))] (-> u32) (mapped! b symbol (cir/none) args))
+;;; The same of a function whose address is `callee`, where `symbol` is none: a call a collector
+;;; may find the frame in, as of any function that may call the runtime.
+(defn mapped! [(b (ptr Builder)) (symbol u32) (callee u32) (args (slice u32))] (-> u32)
   (let [a (malloc-allocator) (mut all) (ArrayList::new [u32] a) (mut flags) (ArrayList::new [u32] a) (mut types) (ArrayList::new [u8] a)]
     (for [y args] (push! (mut all) y) (push! (mut flags) (: 0 u32)))
     (push! (mut types) (cast u8 cop/T-I64))
-    (let [v (cir/call! (.f b) symbol (cir/none) (p/cast (ptr (ArrayList u32)) (mut all)) (p/cast (ptr (ArrayList u32)) (mut flags))
+    (let [v (cir/call! (.f b) symbol callee (p/cast (ptr (ArrayList u32)) (mut all)) (p/cast (ptr (ArrayList u32)) (mut flags))
                        (p/cast (ptr (ArrayList u8)) (mut types)) false)]
       (when (!= (p/cast i64 (.maps b)) 0)
         (let [k (cir-maps/site! (.maps b) v)]
@@ -198,6 +201,20 @@
                 (= (.kind a) PAIR) (panic "a buffer or a text is no key")
                 :else (.v a))]
     (compare b cir/P-EQ w (const! b key))))
+
+;;; ---- entering -------------------------------------------------------------------------------------
+;;; What the function whose code word is `code` gives for these values, called as compiled code calls
+;;; compiled code: at the address the first word of what `code` points at says (engine/program.coil
+;;; `Compiled`), with the address of its words, the code word, and how many there are.
+(defn enter! [(b (ptr Builder)) (code X) (first (slice X)) (rest (slice X))] (-> X)
+  (let [(mut all) (ArrayList::new [X] (malloc-allocator))]
+    (for [y first] (push! (mut all) y))
+    (for [y rest] (push! (mut all) y))
+    (let [at (words! b (slice all)) c (.v (operand b code INT))
+          entry (cir/load-mem! (.f b) cop/T-I64 c 0 8 false)
+          v (mapped! b (cir/none) entry [(.v at) c (const! b (len all))])]
+      (free! (mut all))
+      (x VALUE v))))
 
 ;;; Values as words on the stack, where they are given to the runtime: their address.
 (defn words! [(b (ptr Builder)) (xs (slice X))] (-> X)

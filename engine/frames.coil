@@ -16,8 +16,9 @@
 ;;; A function's code, and for each of its mapped calls, which instruction of its IR it is of.
 (defstruct Known [(code (ptr code/Made)) (function i64) (sites (ArrayList i64))])
 ;;; A function entered and not yet returned from: its word, whether it runs as compiled code, and
-;;; if it does not, where in its bytecode it is, and its words: `count` from `words` have values.
-(defstruct Activation [(function i64) (compiled bool) (at i64) (words (ptr i64)) (count i64)])
+;;; if it does not, where in its bytecode it is, and its words: `count` from `words` have values;
+;;; and the record of the call of the runtime from compiled code it is inside, or 0.
+(defstruct Activation [(function i64) (compiled bool) (at i64) (words (ptr i64)) (count i64) (outer u64)])
 (defstruct Frames [(started bool) (records (ArrayList u64)) (stack stack/Stack) (codes code/Codes) (known (ArrayList Known))
                    (activations (ArrayList Activation))])
 (def the-frames (var-static Frames (zeroed Frames)))
@@ -57,7 +58,7 @@
 
 ;;; ---- activations ------------------------------------------------------------------------------
 (defn activate! [(function i64) (compiled bool)] (-> i64)
-  (let [f (frames)] (push! (field f activations) (Activation :function function :compiled compiled :at 0 :words (p/cast (ptr i64) 0) :count 0)) (- (len (.activations f)) 1)))
+  (let [f (frames)] (push! (field f activations) (Activation :function function :compiled compiled :at 0 :words (p/cast (ptr i64) 0) :count 0 :outer (compiled-record))) (- (len (.activations f)) 1)))
 (defn deactivate! [] (-> void) (pop! (field (frames) activations)) (do))
 (defn at! [(activation i64) (at i64) (count i64)] (-> void)
   (let [x (elem (field (frames) activations) activation)] (set! (.at x) at) (set! (.count x) count)))
@@ -74,9 +75,9 @@
   (let [r (compiled-record)] (if (= r (: 0 u64)) false (do (stack/enter! (field (frames) stack) r) true))))
 (defn entered! [(was bool)] (-> void) (when was (stack/back! (field (frames) stack))))
 
-;;; Each frame of compiled code, from the innermost out: the word of its function, and the
-;;; instruction of its IR it is in the middle of.
-(defstruct Frame [(function i64) (instruction i64)])
+;;; Each frame of compiled code, from the innermost out: the word of its function, the instruction
+;;; of its IR it is in the middle of, and its frame register.
+(defstruct Frame [(function i64) (instruction i64) (base u64)])
 (defn all [] (-> (ArrayList Frame))
   (let [f (frames) (mut out) (ArrayList::new [Frame] (malloc-allocator)) r (compiled-record)]
     (when (!= r (: 0 u64))
@@ -84,7 +85,7 @@
         (while (stack/next! (mut w))
           (let [k (known (.code w)) s (code/site-of (.code w) (.frame w)) n (cast i64 (.site s))]
             (when (>= n (len (.sites k))) (panic "a frame is in a call that the compiler did not say of"))
-            (push! (mut out) (Frame :function (.function k) :instruction (get (.sites k) n)))))))
+            (push! (mut out) (Frame :function (.function k) :instruction (get (.sites k) n) :base (.base (.frame w))))))))
     out))
 ;;; The words in the frames of compiled code that are values, from the innermost out, as the
 ;;; maps of the calls they are in say.
