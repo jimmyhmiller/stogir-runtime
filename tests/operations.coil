@@ -46,8 +46,9 @@
 (defn global [(n i64) (v i64)] (-> i64)
   (let [o (heap/make! ops/kind-Global)] (store! (heap/word [(ptr heap/Object)] o 0) (heap/object n)) (store! (heap/word [i64] o 1) v) (heap/value o)))
 ;;; What fixed operands are, the same objects in every world, as a program has them: names,
-;;; two classes, and globals, one without a value yet.
-(defstruct Once [(names (ArrayList i64)) (classes (ArrayList i64)) (globals (ArrayList i64))])
+;;; two classes, globals, one without a value yet, and functions, one without a name (whose code,
+;;; 0, nothing here enters), as the language makes them.
+(defstruct Once [(names (ArrayList i64)) (classes (ArrayList i64)) (globals (ArrayList i64)) (functions (ArrayList i64))])
 (defn once [] (-> Once)
   (let [(mut names) (list) (mut classes) (list)]
     (push! (mut names) (name "x" 1))
@@ -58,9 +59,13 @@
     (let [(mut globals) (list)]
       (push! (mut globals) (global (get names 0) (heap/bits 7.0)))
       (push! (mut globals) (global (get names 1) heap/ABSENT))
-      (Once :names names :classes classes :globals globals))))
+      (let [(mut functions) (list)]
+        (push! (mut functions) (heap/value (ops/fn-function_of 0 (heap/no-object) 0)))
+        (push! (mut functions) (heap/value (ops/fn-function_of 0 (heap/object (get names 0)) 1)))
+        (Once :names names :classes classes :globals globals :functions functions)))))
 (defn fixed-of [(w Once) (kind i64)] (-> (ArrayList i64))
   (cond (= kind ops/kind-Name) (.names w) (= kind ops/kind-Class) (.classes w) (= kind ops/kind-Global) (.globals w)
+        (= kind ops/kind-Function) (.functions w)
         ; A whole number, or code, which nothing here enters.
         (= kind -1) (let [(mut small) (list)] (push! (mut small) 0) (push! (mut small) 2) small)
         :else (panic "no fixed operand of kind {} is tried here" kind)))

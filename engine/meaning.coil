@@ -76,7 +76,9 @@
 ;;; ---- what the compiler has to know of the language -----------------------------------------------------------
 ;;; The numbers of the operations closures and cells are made with, and the words of its constants.
 (defstruct Operations [(closure i64) (capture i64) (cell i64) (captured i64) (get-cell i64) (set-cell i64)
-                       (yes i64) (no i64) (nil i64)])
+                       (yes i64) (no i64) (nil i64)
+                       ; What a function is to the language, made of its code, name and arity (`functions`).
+                       (function (fnptr (cc/NativeCc::C) [i64 i64 i64] i64))])
 
 ;;; ---- compiling --------------------------------------------------------------------------------------------
 ;;; A variable: its place, which holds a cell where `cell`; and the number of its declaration, the
@@ -295,8 +297,8 @@
 ;;; A closure of `f`, ended just now, in the function around it: what its captures are found from here.
 (defn closure! [(c (ptr Compiling)) (made ir/Function) (inner i64) (name i64) (arity i64)] (-> i64)
   (let [o (.operations c) captures (.captures (get (.contexts c) inner))
-        code (if (.first c) 0 (program/code! made))
-        closure (operate! c (.closure o) (args [code name arity (len captures)]))]
+        function (if (.first c) (.nil o) (let [make (.function o)] (make (program/code! made) name arity)))
+        closure (operate! c (.closure o) (args [function (len captures)]))]
     (for [i (range 0 (len captures))]
       (let [k (get captures i)
             cell (if (.local k)

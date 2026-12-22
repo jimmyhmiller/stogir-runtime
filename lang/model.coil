@@ -120,11 +120,14 @@
           (push! (mut params) (Param :name (tree/name-of item) :type (Type::Bytes) :fixed false :rest false))
           (push! (mut (.functions m)) (Function :name "symbol" :pure false :native false :given false :params params
                                                  :gives (type-of m (tree/child item 1)) :body (tree/child item 2) :at item)))
-      (or (tree/tag? item "globals") (tree/tag? item "natives"))
-        (let [name (if (tree/tag? item "globals") "global" "native_value")
+      (or (tree/tag? item "globals") (tree/tag? item "natives") (tree/tag? item "functions"))
+        (let [name (cond (tree/tag? item "globals") "global" (tree/tag? item "natives") "native_value" :else "function_of")
               params (params-of m (tree/needed item "params")) gives (tree/needed item "gives")]
           (when (>= (function-named m name) 0) (tree/fail item "this is said already"))
-          (when (!= (len params) (if (= name "global") 1 3)) (tree/fail item (if (= name "global") "a global is made of a name" "a native function is made of its name, how many it takes, and its code")))
+          (when (!= (len params) (if (= name "global") 1 3))
+            (tree/fail item (cond (= name "global") "a global is made of a name"
+                                  (= name "native_value") "a native function is made of its name, how many it takes, and its code"
+                                  :else "a function is made of its code, its name and how many it takes")))
           (push! (mut (.functions m)) (Function :name name :pure false :native false :given false :params params
                                                  :gives (type-of m (tree/child gives 0)) :body (tree/child item (- (tree/count-of item) 1)) :at item)))
       (tree/tag? item "enters")

@@ -278,7 +278,7 @@
     (for [p (.params o)]
       (format! (mut (.text to)) "(mut v-{}) {} " (.name p)
                (cond (.rest p) (format a "(heap/Words :at g-{} :count count-{})" (.name p) (.name p))
-                     (types/reference? (.type p)) (format a "(heap/object g-{})" (.name p))
+                     (types/reference? (.type p)) (format a "({} g-{})" (as-object (.type p)) (.name p))
                      :else (format a "g-{}" (.name p)))))
     (format! (mut (.text to)) "site (site/none)] (frames/from! record) (let [r- (block :whole {} (unreachable))] (collect/maybe! r-) (frames/back!) r-)))\n" (done-case (mut s) o k ""))))
 
@@ -413,8 +413,11 @@
 ;;; Operand `p` of those in `x`, as its parameter has it.
 (defn operand! [(to (mut Out)) (param Param) (p i64)] (-> void)
   (cond (.rest param) (format! (mut (.text to)) " (heap/words-from x {})" p)
-        (types/reference? (.type param)) (format! (mut (.text to)) " (heap/object (get x {}))" p)
+        (types/reference? (.type param)) (format! (mut (.text to)) " ({} (get x {}))" (as-object (.type param)) p)
         :else (format! (mut (.text to)) " (get x {})" p)))
+
+;;; What makes a value the object it is, of a reference type: of one that may be none, none where it is no object.
+(defn as-object [(t Type)] (-> String) (match t (Type::Maybe [_] "heap/object-or-none") (_ "heap/object")))
 
 ;;; The text of any value, by the cases of `show`.
 (defn show! [(to (mut Out)) (m (ptr Model)) (n Node)] (-> void)

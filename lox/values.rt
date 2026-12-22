@@ -38,6 +38,8 @@ fn function_text(f: Function): Bytes = if f.name is Name { "<fn {f.name}>" } els
 
 # A variable of the whole program, made once for each name, with no value until it is defined.
 globals(n: Name): Global = new Global { name: n, value: none }
+# Made once for each function of the program, as clox makes an ObjFunction, which its closures share.
+functions(c: Code, n: Name?, arity: Int): Function = new Function { name: n, arity: arity, code: c }
 # What a native function is to a program.
 natives(n: Name, arity: Int, code: NativeCode): Native = new Native { name: n, arity: arity, code: code }
 
@@ -46,8 +48,8 @@ native clock() = seconds()
 # ---- what the engine makes of the program's functions (engine/meaning.coil) ------------------------
 # A closure of a function's code, with room for the cells of the variables it captures: a variable
 # that a closure captures is in a Cell, wherever it is used.
-op Closure(const code: Code, const name: Name?, const arity: Int, const cells: Int)
-  | => new Closure { function: new Function { name: name, arity: arity, code: code }, cells: array [Cell; cells] }
+op Closure(const function: Function, const cells: Int)
+  | => new Closure { function: function, cells: array [Cell; cells] }
 op Capture(c, const at: Int, cell)
   | c: Closure, cell: Cell => { c.cells[at] = cell; c }
   | error "A closure captures a cell (this is a mistake of the compiler)."

@@ -17,7 +17,7 @@
 (import "coil.var" :use [var-static])
 (import "coil.cc" :as cc)
 
-(const ENTRIES 4)
+(const ENTRIES 8)
 (const FOUND 3)
 (const WIDTH (+ 4 FOUND))
 (const PLAIN 0)
@@ -61,11 +61,11 @@
           (when (!= kind PLAIN) (f kind word)))))))
 
 (defn remember! [(site (ptr i64)) (case i64) (key i64) (what i64) (fits bool) (a i64) (b i64) (c i64)] (-> void)
-  (when (not (none? site))
+  (when (and (not (none? site)) (< (entries site) ENTRIES))
     (let [(mut known) false]
       (for [j (range 0 (entries site))]
         (let [e (entry site j)] (when (and (= (case-of e) case) (= (key-of e) key)) (set! known true))))
-      (when (and (not known) (< (entries site) ENTRIES))
+      (when (not known)
         (let [e (p/index site (+ 1 (* (entries site) WIDTH)))]
           (store! e case)
           (store! (p/index e 1) key)

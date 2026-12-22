@@ -7,7 +7,7 @@ comment Comment;
 
 File = Space @file(Item*) !.;
 Item "a declaration" = Language | Use | Grammar | Recover | Tokens | Errors | Limit | Bytecode
-     | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives;
+     | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives | Functions;
 
 # ---- the language as a whole ------------------------------------------------------
 Language = @language('language' Name);
@@ -56,6 +56,9 @@ Enters = @enters('enters' '(' Name ':' Type ')' '=' Expr);
 Symbols = @symbols('symbols' '(' Name ')' ':' Type '=' Expr);
 # What a variable of the whole program is (`global n` in a meaning), made once for each name.
 Globals = @globals('globals' '(' @params(Params) ')' @gives(':' Type) Body);
+# What a function of a program is, made once for each as it is compiled: from its code, its name
+# (or none) and how many it takes; what a closure is made of (the operation Closure).
+Functions = @functions('functions' '(' @params(Params) ')' @gives(':' Type) Body);
 # What a native function is to a program, from its name, how many it takes, and its code.
 Natives = @natives('natives' '(' @params(Params) ')' @gives(':' Type) Body);
 Truth  = @truth('truth' '(' Name ')' '=' Expr);

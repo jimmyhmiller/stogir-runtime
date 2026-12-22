@@ -62,6 +62,9 @@
 (defn deactivate! [] (-> void) (pop! (field (frames) activations)) (do))
 (defn at! [(activation i64) (at i64) (count i64)] (-> void)
   (let [x (elem (field (frames) activations) activation)] (set! (.at x) at) (set! (.count x) count)))
+;;; The activation goes on as bytecode again.
+(defn interpreted! [(activation i64)] (-> void)
+  (let [x (elem (field (frames) activations) activation)] (set! (.compiled x) false)))
 ;;; The activation goes on as compiled code.
 (defn compiled! [(activation i64)] (-> void)
   (let [x (elem (field (frames) activations) activation)] (set! (.compiled x) true) (set! (.count x) 0)))

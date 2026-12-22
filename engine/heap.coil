@@ -47,6 +47,8 @@
 (defn value [(o (ptr Object))] (-> i64) (| (p/cast i64 o) OBJECT))
 (defn kind? [(v i64) (kind i64)] (-> bool) (and (object? v) (= (cast i64 (.kind (object v))) kind)))
 (defn no-object [] (-> (ptr Object)) (p/cast (ptr Object) 0))
+;;; The object a value is, or none where it is no object.
+(defn object-or-none [(v i64)] (-> (ptr Object)) (if (object? v) (object v) (no-object)))
 (defn none? [(o (ptr Object))] (-> bool) (= (p/cast i64 o) 0))
 (defn same? [(a (ptr Object)) (b (ptr Object))] (-> bool) (= (p/cast i64 a) (p/cast i64 b)))
 

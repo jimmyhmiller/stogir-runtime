@@ -76,10 +76,10 @@
   (let [(mut n) 0] (for [k (range from to)] (set! n (+ n (size f (get (.code g) k))))) n))
 
 ;;; ---- a function as bytecode ---------------------------------------------------------------------------
-;;; Its bytes; its constants; for each byte, the line of the program it is of and the site of the
+;;; Its bytes; its constants; for each loop, by the byte its top is at, how often it went round; for each byte, the line of the program it is of and the site of the
 ;;; operation that begins there (none elsewhere); and what is in each place, how many it is given.
 (defstruct Chunk [(code (ArrayList u8)) (constants (ArrayList i64)) (lines (ArrayList i64)) (sites (ArrayList (ptr i64)))
-                  (places i64) (params i64) (starts (ArrayList i64))])
+                  (places i64) (params i64) (starts (ArrayList i64)) (rounds (ArrayList i64))])
 ;;; The instruction of the IR whose bytecode begins at `at`.
 (defn instruction-at [(c (ptr Chunk)) (at i64)] (-> i64)
   (let [(mut found) -1]
@@ -110,7 +110,8 @@
   (ir/check g)
   (let [a (malloc-allocator) n (ir/here g) (mut starts) (ArrayList::new [i64] a)
         (mut c) (Chunk :code (ArrayList::new [u8] a) :constants (ArrayList::new [i64] a) :lines (ArrayList::new [i64] a)
-                       :sites (ArrayList::new [(ptr i64)] a) :places (.places g) :params (.params g) :starts (ArrayList::new [i64] a))]
+                       :sites (ArrayList::new [(ptr i64)] a) :places (.places g) :params (.params g) :starts (ArrayList::new [i64] a)
+                       :rounds (ArrayList::new [i64] a))]
     (when (> (+ OPERATIONS (.operations (.language f))) 256) (panic "a language has more operations than an opcode has room for"))
     (fits! (.places g) (+ (.place f) 1) "the count of a function's places")
     (let [(mut at) 0] (for [k (range 0 n)] (push! (mut starts) at) (set! at (+ at (size f (get (.code g) k))))) (push! (mut starts) at))
@@ -146,4 +147,6 @@
           :else (panic "no instruction {} of the IR" (.op i)))))
     (when (!= (len (.code c)) (get starts n)) (panic "bytecode of {} bytes, where its sizes say {}" (len (.code c)) (get starts n)))
     (set! (.starts c) starts)
+    ; How many times each loop has gone round, by the byte its top is at.
+    (for [_ (range 0 (len (.code c)))] (push! (mut (.rounds c)) 0))
     c))
