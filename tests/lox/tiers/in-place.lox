@@ -1,0 +1,22 @@
+// Functions built in place in better code: what they give, what they meet that their code was not
+// made for, collecting inside them, and an error inside them, whose trace has their frames.
+class P { init(x) { this.x = x; } get() { return this.x; } }
+fun inner(o) { return o.get() + 1; }
+fun outer(o) { return inner(o) * 2; }
+fun make(i) { var junk = "a" + "b"; return P(i); }
+var sum = 0;
+for (var i = 0; i < 2000; i = i + 1) sum = sum + outer(make(i));
+print sum; // expect: 4.002e+06
+// Now one is given what it never was: a number in x, then text.
+var q = P("t");
+fun tail(o) { return o.get() + "!"; }
+for (var i = 0; i < 300; i = i + 1) tail(q);
+print tail(P("u")); // expect: u!
+fun deeper(n) { if (n == 0) return 0; return 1 + deeper(n - 1); }
+fun twice(n) { return deeper(n) + deeper(n); }
+for (var i = 0; i < 300; i = i + 1) twice(3);
+print twice(10); // expect: 20
+fun bad(o) { return o.get() - 1; } // expect runtime error: Operands must be numbers.
+fun calls(o) { return bad(o); }
+for (var i = 0; i < 300; i = i + 1) calls(P(i));
+calls(P("no"));

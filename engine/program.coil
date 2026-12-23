@@ -55,7 +55,8 @@
     (set! (.compiler p) (compile/compiler l))
     (compile/program! (field p compiler) (p/cast u64 (field p depth)) (field p limit)
                       (p/cast u64 (p/cast (ptr i8) (fnptr-of overflow))) (p/cast u64 (p/cast (ptr i8) (fnptr-of entered)))
-                      (p/cast u64 (p/cast (ptr i8) (fnptr-of resume))) (p/cast u64 (field p left)) (p/cast u64 (field p wanted)))
+                      (p/cast u64 (p/cast (ptr i8) (fnptr-of resume))) (p/cast u64 (field p left)) (p/cast u64 (field p wanted))
+                      (fnptr-of inlinable))
     (set! (.left p) -1)
     (set! (.words p) (p/cast (ptr i64) (heap/memory! (* 8 WORDS))))
     (set! (.way p) COMPILED)
@@ -111,13 +112,14 @@
   (let [r (enter-with! (program) (code-of word) word words n)] (frames/back!) r))
 ;;; Called by better code of `word`, through a door, where it meets a case it was not made for: the
 ;;; function goes on as bytecode from instruction `at`, with the words of its places, in place of
-;;; that code, whose frame stays till it gives what this gives. Counted, so that the function's code
-;;; is made again where that comes often, from the start the next time it is entered.
-(defn resume :cc (cc/NativeCc::C) [(record u64) (words (ptr i64)) (at i64) (wanted (ptr u64)) (word i64)] (-> i64)
+;;; that code, whose frame stays till it gives what this gives, or of the code of it built in place
+;;; in other code. Counted against the code that was made (`blame`, and where that is of a loop
+;;; alone, `loop` is where it begins, or else -1), so that it is made again where that comes often.
+(defn resume :cc (cc/NativeCc::C) [(record u64) (words (ptr i64)) (at i64) (wanted (ptr u64)) (word i64) (blame i64) (loop i64)] (-> i64)
   (frames/from! record)
   (let [c (code-of word) p (program)]
     (compile/unwanted! words (.places (.function c)) wanted)
-    (missed! p c)
+    (if (< loop 0) (missed! p (code-of blame)) (missed-loop! (code-of blame) loop))
     (let [r (as-bytecode! p c word words at true)] (frames/back!) r)))
 (defn missed! [(p (ptr Program)) (c (ptr Compiled))] (-> void)
   (set! (.misses c) (+ (.misses c) 1))
@@ -126,6 +128,12 @@
     (set! (.remade c) (+ (.remade c) 1))
     (set! (.level c) -1)
     (set! (.entry c) (compile/stub (field p compiler)))))
+;;; The function of `word`, where better code may build it in place: one that has been entered, so
+;;; that its sites say what it meets; or 0. What it meets later that they did not say leaves for
+;;; bytecode, which is counted against the code it is built in (`resume`), so that is made again.
+(defn inlinable :cc (cc/NativeCc::C) [(word i64)] (-> (ptr ir/Function))
+  (let [p (program) c (code-of word)]
+    (if (and (!= (.way p) BYTECODE) (> (.entries c) 0)) (field c function) (p/cast (ptr ir/Function) 0))))
 ;;; Called by compiled code, through a door, where one more function would be more than there may be:
 ;;; by the function that would be one more, as it begins, so that what fails is the call of it, and
 ;;; where the program is begins with the frame that called it.
@@ -146,7 +154,7 @@
 (defn made! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (level i64) (at i64)] (-> (ptr compile/Made)) (made-for! p c word level at -1))
 (defn made-for! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (level i64) (at i64) (until i64)] (-> (ptr compile/Made))
   (let [m (box! (malloc-allocator) compile/Made (compile/compile-for! (field p compiler) (.function c) level at until (p/cast i64 c)))]
-    (frames/made! (field m code) word (.sites (load m)))
+    (frames/made! (field m code) word (.sites (load m)) (.chains (load m)))
     m))
 (defn compiled! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (words (ptr i64))] (-> i64)
   (let [l (level p c)]

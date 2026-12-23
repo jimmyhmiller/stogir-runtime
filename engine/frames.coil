@@ -13,8 +13,9 @@
 (import "native-backend.jit.stack" :as stack)
 (import "coil.primitive" :as p)
 
-;;; A function's code, and for each of its mapped calls, which instruction of its IR it is of.
-(defstruct Known [(code (ptr code/Made)) (function i64) (sites (ArrayList i64))])
+;;; A function's code, and for each of its mapped calls, which instruction of its IR it is of, and in
+;;; which functions built in it in place, innermost first, each word and instruction (`chains`).
+(defstruct Known [(code (ptr code/Made)) (function i64) (sites (ArrayList i64)) (chains (ArrayList (ArrayList i64)))])
 ;;; A function entered and not yet returned from: its word, whether it runs as compiled code, and
 ;;; if it does not, where in its bytecode it is, and its words: `count` from `words` have values;
 ;;; and the record of the call of the runtime from compiled code it is inside, or 0.
@@ -35,10 +36,11 @@
 
 ;;; Code that is made, which stays as long as the program: `function` is the word the program has
 ;;; for it (engine/program.coil).
-(defn made! [(c (ptr code/Made)) (function i64) (sites (ArrayList i64))] (-> void)
+(defn made! [(c (ptr code/Made)) (function i64) (sites (ArrayList i64)) (chains (ArrayList (ArrayList i64)))] (-> void)
   (let [f (frames)]
+    (when (!= (len chains) (len sites)) (panic "code says of {} calls where they are, and of {} what they are built in" (len sites) (len chains)))
     (code/add! (field f codes) c)
-    (push! (field f known) (Known :code c :function function :sites sites))))
+    (push! (field f known) (Known :code c :function function :sites sites :chains chains))))
 (defn known [(c (ptr code/Made))] (-> Known)
   (let [(mut found) -1 f (frames)]
     (for [i (range 0 (len (.known f)))] (when (= (.code (get (.known f) i)) c) (set! found i)))
@@ -88,6 +90,10 @@
         (while (stack/next! (mut w))
           (let [k (known (.code w)) s (code/site-of (.code w) (.frame w)) n (cast i64 (.site s))]
             (when (>= n (len (.sites k))) (panic "a frame is in a call that the compiler did not say of"))
+            ; A function built in place has a frame of its own, inside the one it is built in.
+            (let [chain (get (.chains k) n)]
+              (for [i (range 0 (/ (len chain) 2))]
+                (push! (mut out) (Frame :function (get chain (* 2 i)) :instruction (get chain (+ 1 (* 2 i))) :base (.base (.frame w))))))
             (push! (mut out) (Frame :function (.function k) :instruction (get (.sites k) n) :base (.base (.frame w))))))))
     out))
 ;;; The words in the frames of compiled code that are values, from the innermost out, as the

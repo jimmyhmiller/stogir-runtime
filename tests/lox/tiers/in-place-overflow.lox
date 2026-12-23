@@ -1,0 +1,5 @@
+// Calls that go too deep, where one of the functions is built in place in the other.
+fun step(n) { return down(n + 1); }
+fun down(n) { if (n < 0) return 0; return step(n); } // expect runtime error: Stack overflow.
+for (var i = 0; i < 300; i = i + 1) down(-5);
+down(0);

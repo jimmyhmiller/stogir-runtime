@@ -9,6 +9,7 @@
 (import "coil.alloc" :use [malloc-allocator])
 (import "coil.arraylist" :use [ArrayList])
 (import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
 (import "coil.math" :use [max])
 (import "native.cir" :as cir)
 (import "native.cir-ops" :as cop)
@@ -21,7 +22,10 @@
 ;;; `sites` has, for each mapped call, `now`: what the compiler says it is of (an instruction of the IR).
 ;;; `gives`: of each meeting, the ways that came to it (`give!`). `calls`: how many calls a collector
 ;;; may find the frame in have been made, after which code goes on. `made`: the functions of the
-;;; runtime compiled code makes objects with (`new!`).
+;;; runtime compiled code makes objects with (`new!`). `inline`, given `context`: builds a function
+;;; that is entered in place (`enter!`), or gives an X of kind NONE where it does not. `chain`: the
+;;; functions it is built in, outermost first, each word and the instruction it is at; and `chains`,
+;;; of each mapped call as `sites` has it, the chain there.
 ;;; A value, `v`; or a place in memory, `offset` from `v`, that holds what `kind` says. `memory` is
 ;;; which memory that is: a place of one is never one of another, so the compile keeps what it
 ;;; read of the one while others are written.
@@ -38,7 +42,13 @@
 (const NUMBER -2)
 (defn of-kind? [(a X)] (-> bool) (and (= (.kind a) VALUE) (>= (.of a) 0)))
 (defstruct Builder [(f (ptr cir/Func)) (runtime (ptr u32)) (yes i64) (no i64) (maps (ptr cir-maps/Maps)) (now i64) (sites (ptr (ArrayList i64)))
-                    (gives (ArrayList Give)) (calls i64) (made Made)])
+                    (gives (ArrayList Give)) (calls i64) (made Made)
+                    (inline (fnptr (cc/NativeCc::C) [(ptr Builder) (ptr i8) i64 (ptr X) i64] X)) (context (ptr i8))
+                    (chain (ArrayList i64)) (chains (ptr (ArrayList (ArrayList i64))))])
+(const NONE -1)
+(defn no-inline :cc (cc/NativeCc::C) [(b (ptr Builder)) (context (ptr i8)) (code i64) (args (ptr X)) (count i64)] (-> X) (x NONE (: 0 u32)))
+(defn no-chain [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
+(defn no-chains [] (-> (ptr (ArrayList (ArrayList i64)))) (p/cast (ptr (ArrayList (ArrayList i64))) 0))
 ;;; The functions of the heap that compiled code calls with no frame, which never collect, and the
 ;;; door through which a case that made objects lets the collector run where it is time (`release!`).
 (defstruct Made [(make u32) (buffer u32) (release u32)])
@@ -270,7 +280,14 @@
         (let [k (cir-maps/site! (.maps b) v)]
           (when (!= (p/cast i64 (.sites b)) 0)
             (when (!= (cast i64 k) (len (p/load (.sites b)))) (panic "the maps number calls other than in the order they are made"))
-            (push! (.sites b) (.now b)))))
+            (push! (.sites b) (.now b))
+            (when (!= (p/cast i64 (.chains b)) 0)
+              ; Innermost first, as frames are walked.
+              (let [(mut chain) (ArrayList::new [i64] (malloc-allocator)) n (/ (len (.chain b)) 2)]
+                (for [i (range 0 n)]
+                  (push! (mut chain) (get (.chain b) (* 2 (- n 1 i))))
+                  (push! (mut chain) (get (.chain b) (+ 1 (* 2 (- n 1 i))))))
+                (push! (.chains b) chain))))))
       (free! (mut all))
       (free! (mut flags))
       (free! (mut types))
@@ -341,10 +358,18 @@
   (let [(mut all) (ArrayList::new [X] (malloc-allocator))]
     (for [y first] (push! (mut all) y))
     (for [y rest] (push! (mut all) y))
-    (let [at (words! b (slice all)) c (.v (operand b code INT))
+    ; Code known as this is made may be built here in place.
+    (let [inline (.inline b)
+          r (if (.fixed code) (inline b (.context b) (.word code) (data (slice all)) (len all)) (x NONE (: 0 u32)))]
+      (if (!= (.kind r) NONE)
+          (do (free! (mut all)) r)
+          (let [v (entered! b code (slice all))] (free! (mut all)) v)))))
+;;; The same, called.
+(defn entered! [(b (ptr Builder)) (code X) (all (slice X))] (-> X)
+  (do
+    (let [at (words! b all) c (.v (operand b code INT))
           entry (cir/load-mem! (.f b) cop/T-I64 c 0 8 false)
           v (mapped! b (cir/none) entry [(.v at) c (const! b (len all))])]
-      (free! (mut all))
       (x VALUE v))))
 
 ;;; Values as words on the stack, where they are given to the runtime: their address.
