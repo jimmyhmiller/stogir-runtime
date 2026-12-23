@@ -8,6 +8,8 @@
 ;;;   BRANCH     on, distance          ahead (BRANCH-AHEAD) or back, from the end of the instruction
 ;;;   JUMP       distance              ahead or back
 ;;;   RETURN     what
+;;;   CAUGHT     to: what was raised
+;;;   RAISE      what
 ;;;   OPERATION  to, the count of the operands where the operation takes any number at the end, and
 ;;;              the operands: a place, or where it is fixed, a constant, or a whole number itself.
 ;;; Each operation of the language is an instruction of its own, from OPERATIONS.
@@ -25,7 +27,9 @@
 (const JUMP-AHEAD 5)
 (const JUMP-BACK 6)
 (const RETURN 7)
-(const OPERATIONS 8)
+(const CAUGHT 8)
+(const RAISE 9)
+(const OPERATIONS 10)
 
 ;;; What a language says of its bytecode: the bytes of a place, of a constant's index, of a jump's
 ;;; distance and of a whole number; the words that are in the instruction itself; and what a
@@ -53,7 +57,7 @@
           (= o ir/MOVE) (+ 1 (* 2 (.place f)))
           (= o ir/BRANCH) (+ 1 (.place f) (.jump f))
           (= o ir/JUMP) (+ 1 (.jump f))
-          (= o ir/RETURN) (+ 1 (.place f))
+          (or (= o ir/RETURN) (= o ir/CAUGHT) (= o ir/RAISE)) (+ 1 (.place f))
           (= o ir/OPERATE)
             (let [l (.language f) whole (.whole l) fixed (.fixed l) rest (.rest l) (mut n) (+ 1 (.place f))]
               (when (rest (.a i)) (set! n (+ n 1)))
@@ -79,7 +83,9 @@
 ;;; Its bytes; its constants; for each loop, by the byte its top is at, how often it went round; for each byte, the line of the program it is of and the site of the
 ;;; operation that begins there (none elsewhere); and what is in each place, how many it is given.
 (defstruct Chunk [(code (ArrayList u8)) (constants (ArrayList i64)) (lines (ArrayList i64)) (sites (ArrayList (ptr i64)))
-                  (places i64) (params i64) (starts (ArrayList i64)) (rounds (ArrayList i64))])
+                  (places i64) (params i64) (starts (ArrayList i64)) (rounds (ArrayList i64))
+                  ; Of each instruction of the IR, the one an error raised there goes to, or -1.
+                  (handlers (ArrayList i64))])
 ;;; The instruction of the IR whose bytecode begins at `at`.
 (defn instruction-at [(c (ptr Chunk)) (at i64)] (-> i64)
   (let [(mut found) -1]
@@ -111,7 +117,8 @@
   (let [a (malloc-allocator) n (ir/here g) (mut starts) (ArrayList::new [i64] a)
         (mut c) (Chunk :code (ArrayList::new [u8] a) :constants (ArrayList::new [i64] a) :lines (ArrayList::new [i64] a)
                        :sites (ArrayList::new [(ptr i64)] a) :places (.places g) :params (.params g) :starts (ArrayList::new [i64] a)
-                       :rounds (ArrayList::new [i64] a))]
+                       :rounds (ArrayList::new [i64] a) :handlers (ArrayList::new [i64] a))]
+    (for [k (range 0 n)] (push! (mut (.handlers c)) (ir/handler-of g k)))
     (when (> (+ OPERATIONS (.operations (.language f))) 256) (panic "a language has more operations than an opcode has room for"))
     (fits! (.places g) (+ (.place f) 1) "the count of a function's places")
     (let [(mut at) 0] (for [k (range 0 n)] (push! (mut starts) at) (set! at (+ at (size f (get (.code g) k))))) (push! (mut starts) at))
@@ -134,6 +141,8 @@
               (put! (mut c) 1 (if (ahead? end target) JUMP-AHEAD JUMP-BACK) line (none))
               (put! (mut c) (.jump f) (fits! (distance end target) (.jump f) "a jump") line (none)))
           (= (.op i) ir/RETURN) (do (put! (mut c) 1 RETURN line (none)) (place! (mut c) f (.a i) line))
+          (= (.op i) ir/CAUGHT) (do (put! (mut c) 1 CAUGHT line (none)) (place! (mut c) f (.to i) line))
+          (= (.op i) ir/RAISE) (do (put! (mut c) 1 RAISE line (none)) (place! (mut c) f (.a i) line))
           (= (.op i) ir/OPERATE)
             (let [l (.language f) whole (.whole l) fixed (.fixed l) rest (.rest l)]
               (put! (mut c) 1 (+ OPERATIONS (.a i)) line (.site i))

@@ -10,6 +10,7 @@
 (import "stogir-runtime.engine.heap" :as heap)
 (import "stogir-runtime.engine.bytecode" :as bytecode :use [Chunk Format])
 (import "stogir-runtime.engine.frames" :as frames)
+(import "stogir-runtime.engine.fail" :as fail)
 
 ;;; As many words as all the places of all functions there are at once can take; and the room
 ;;; above a function's places for an operation's operands (one byte counts them).
@@ -40,6 +41,10 @@
 (defn byte [(c (ptr Chunk)) (at i64)] (-> i64) (cast i64 (get (.code c) at)))
 (defn read [(c (ptr Chunk)) (at i64) (bytes i64)] (-> i64)
   (let [(mut x) 0] (for [k (range 0 bytes)] (set! x (| x (<< (byte c (+ at k)) (* 8 k))))) x))
+
+;;; Where an error raised by the instruction at `ip` goes on, or -1 where it goes out of the function.
+(defn handler [(c (ptr Chunk)) (ip i64)] (-> i64)
+  (let [h (get (.handlers c) (bytecode/instruction-at c ip))] (if (< h 0) -1 (get (.starts c) h))))
 
 ;;; What the function `c` is the bytecode of gives, entered with `words`; `activation` is where it
 ;;; says where it is (engine/frames.coil). Where `rounds` is not 0, a loop that goes round as often
@@ -85,6 +90,14 @@
             (= op bytecode/RETURN)
               (do (set! result (load (p/index at (read c (+ ip 1) pw))))
                   (return-from :run 0))
+            (= op bytecode/CAUGHT)
+              (do (store! (p/index at (read c (+ ip 1) pw)) (fail/caught!))
+                  (set! ip (+ ip 1 pw)))
+            (= op bytecode/RAISE)
+              (let [h (handler c ip)]
+                (fail/throw! (load (p/index at (read c (+ ip 1) pw))))
+                (when (< h 0) (set! result heap/RAISED) (return-from :run 0))
+                (set! ip h))
             :else
               (let [o (- op bytecode/OPERATIONS) site (get (.sites c) ip) to (read c (+ ip 1) pw)
                     (mut k) (+ ip 1 pw) n (if (rest o) (let [x (byte c k)] (set! k (+ k 1)) x) (operands o))
@@ -98,8 +111,11 @@
                 (set! (.top s) (+ base places n))
                 ; Called as compiled code calls it, from no frame of compiled code.
                 (let [v (operate (: 0 u64) o site x n)]
-                  (store! (p/index at to) v))
-                (set! ip k)))))
+                  (if (= v heap/RAISED)
+                      (let [h (handler c ip)]
+                        (when (< h 0) (set! result v) (return-from :run 0))
+                        (set! ip h))
+                      (do (store! (p/index at to) v) (set! ip k))))))))
       0)
     (set! (.top s) base)
     result))

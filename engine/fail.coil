@@ -1,4 +1,6 @@
-;;; How a program that did something wrong ends.
+;;; How a program that did something wrong ends; or, in a language that says so (`throws`), how what went wrong
+;;; gets to where it is caught: each function it goes through gives heap/RAISED, and what it is waits here
+;;; (`throw!`) till it is caught (`caught!`). Whoever calls one that may raise looks at what it gives.
 (module stogir-runtime.engine.fail)
 (import "coil.primitive" :as p)
 (import "coil.cc" :as cc)
@@ -12,7 +14,8 @@
 ;;; is caught (engine/fiber.coil), or gives false where it is not.
 (defstruct Failing [(said bool) (trace (fnptr (cc/NativeCc::C) [] void)) (status i32)
                     (raises bool) (value (fnptr (cc/NativeCc::C) [heap/Bytes] i64)) (text (fnptr (cc/NativeCc::C) [i64] heap/Bytes))
-                    (catches bool) (caught (fnptr (cc/NativeCc::C) [i64] bool))])
+                    (catches bool) (caught (fnptr (cc/NativeCc::C) [i64] bool))
+                    (throws bool) (raised bool) (pending i64)])
 (defn raising! [(value (fnptr (cc/NativeCc::C) [heap/Bytes] i64)) (text (fnptr (cc/NativeCc::C) [i64] heap/Bytes))] (-> void)
   (let [f (field the-failing cell)] (set! (.raises f) true) (set! (.value f) value) (set! (.text f) text)))
 (defn catching! [(caught (fnptr (cc/NativeCc::C) [i64] bool))] (-> void)
@@ -20,6 +23,31 @@
 (def the-failing (var-static Failing (zeroed Failing)))
 (defn failing! [(trace (fnptr (cc/NativeCc::C) [] void)) (status i64)] (-> void)
   (let [f (field the-failing cell)] (set! (.said f) true) (set! (.trace f) trace) (set! (.status f) (cast i32 status))))
+
+(defn throwing! [] (-> void) (set! (.throws (field the-failing cell)) true))
+(defn throws? [] (-> bool) (.throws (field the-failing cell)))
+;;; Whether an error is on its way to where it is caught.
+(defn raised? :inline (Always) [] (-> bool) (.raised (field the-failing cell)))
+;;; Error `v` is on its way, and whoever called this gives what this gives.
+(defn throw! :cc (cc/NativeCc::C) [(v i64)] (-> i64)
+  (let [f (field the-failing cell)] (set! (.raised f) true) (set! (.pending f) v) heap/RAISED))
+;;; The same of what the runtime says.
+(defn say! [(message heap/Bytes)] (-> i64) (let [value (.value (field the-failing cell))] (throw! (value message))))
+;;; What was raised, which is caught here.
+(defn caught! :cc (cc/NativeCc::C) [] (-> i64)
+  (let [f (field the-failing cell)]
+    (when (not (.raised f)) (panic "nothing was raised, and it is caught"))
+    (set! (.raised f) false)
+    (.pending f)))
+(defn pending-at [] (-> (ptr i64)) (field (load (field the-failing cell)) pending))
+;;; What the engine finds wrong: raised, or the end of the program.
+(defn stopped! [(message heap/Bytes)] (-> i64) (if (throws?) (say! message) (stop! message)))
+;;; The program ends, as nothing caught what was raised.
+(defn uncaught! [] (-> never)
+  (let [f (field the-failing cell) text (.text f)]
+    (text/print-to! (: 2 i32) (text/join (text (caught!)) (text/of "\n")))
+    (exit (.status f)))
+  (unreachable))
 
 (extern exit :cc (cc/NativeCc::C) [i32] (-> void))
 ;;; The program does something wrong, which the runtime says.

@@ -61,16 +61,17 @@
         (if (tree/tag? c "error")
             (let [(mut s) (declared m o run/DONE)]
               (when (!= k (- (len (.cases o)) 1)) (tree/fail c "nothing comes after an error without guards"))
-              (format! (mut done) "\n  (fail/stop! {})" (.code (run/made! (mut s) (tree/child c 0)))))
+              (let [said (.code (run/made! (mut s) (tree/child c 0)))]
+                (if (.throws (load m)) (format! (mut done) "\n  (do (fail/say! {}) {})" said (run/goes-out s)) (format! (mut done) "\n  (fail/stop! {})" said))))
             (let [(mut s) (declared m o run/DONE) (mut t) (declared m o run/DONE)]
               (format! (mut done) "\n  {}" (done-case (mut s) o k ""))
               (format! (mut fits) "\n  {}" (done-case (mut t) o k (format a "{}" k)))
               (built-case! (mut to) m o k)))))
     (when (not (certain? o)) (tree/fail (.at o) "no case may fit: the last one is to be an error, or without guards"))
     (for [p (.params o)] (format! (mut cells) "(mut v-{}) g-{} " (.name p) (.name p)))
-    (let [params (params-text o) cells (finish! (mut cells))]
-      (format! (mut (.text to)) "(defn op-{} [(site (ptr i64)) {}] (-> i64) (let [{}] (block :whole {}{})))\n" (.name o) params cells (finish! (mut done))
-               (if (tree/tag? (get (.cases o) (- (len (.cases o)) 1)) "error") "" "\n  (unreachable)"))
+    (let [params (params-text o) cells (finish! (mut cells)) all (finish! (mut done))]
+      (format! (mut (.text to)) "(defn op-{} [(site (ptr i64)) {}] (-> i64) (let [{}{}] (block :whole {}{})))\n" (.name o) params cells (run/whole-lets all) all
+               (if (and (not (.throws (load m))) (tree/tag? (get (.cases o) (- (len (.cases o)) 1)) "error")) "" "\n  (unreachable)"))
       ; Which case fits, done at once: -1 where none does, and the operation is an error.
       (format! (mut (.text to)) "(defn case-{} [{}] (-> i64) (let [{}] (block :whole {}\n  -1)))\n" (.name o) params cells (finish! (mut fits))))))
 (defn params-text [(o Operation)] (-> String)
@@ -405,7 +406,8 @@
                (cond (.rest p) (format a "(heap/Words :at g-{} :count count-{})" (.name p) (.name p))
                      (types/reference? (.type p)) (format a "({} g-{})" (as-object (.type p)) (.name p))
                      :else (format a "g-{}" (.name p)))))
-    (format! (mut (.text to)) "site (site/none)] (frames/from! record) (let [r- (collect/maybe! (block :whole {} (unreachable)))] (frames/back!) r-)))\n" (done-case (mut s) o k ""))))
+    (let [body (done-case (mut s) o k "")]
+      (format! (mut (.text to)) "site (site/none)] (frames/from! record) (let [{}r- (collect/maybe! (block :whole {} (unreachable)))] (frames/back!) r-)))\n" (run/whole-lets body) body))))
 
 ;;; ---- by number, for whoever does not know the language --------------------------------------------
 ;;; An operation in compiled code: its cases in turn, up to the last that the site has seen done

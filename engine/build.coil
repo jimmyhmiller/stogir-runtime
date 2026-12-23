@@ -55,7 +55,9 @@
                     ; (engine/site.coil `gave-at`), or else 0.
                     (gave i64)
                     ; Whether the case that is built was never done here: then it is left for `missed` once it fits.
-                    (unseen bool)])
+                    (unseen bool)
+                    ; Where an error may go on (`raised!`), the block where it does from what is built now.
+                    (throws bool) (raised u32)])
 (const NONE -1)
 (defn no-inline :cc (cc/NativeCc::C) [(b (ptr Builder)) (context (ptr i8)) (code i64) (args (ptr X)) (count i64)] (-> X) (x NONE (: 0 u32)))
 (defn no-chain [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
@@ -407,9 +409,20 @@
     (for [y args]
       (when (= (.kind y) PAIR) (panic "compiled code gives the runtime whole words only"))
       (push! (mut all) (if (or (= (.kind y) FLOAT) (= (.kind y) TRUTH)) (bits-of b y) (.v y))))
-    (let [v (runtime! b (p/load (p/index (.runtime b) number)) (slice all))]
+    (let [v (raised! b (runtime! b (p/load (p/index (.runtime b) number)) (slice all)))]
       (free! (mut all))
       (x VALUE v))))
+
+;;; What a call gave that may have raised an error, where it did not: else code goes on where that goes.
+(defn raised! [(b (ptr Builder)) (v u32)] (-> u32) (raised-to! b v (.raised b)))
+(defn raised-to! [(b (ptr Builder)) (v u32) (to u32)] (-> u32)
+  (when (.throws b)
+    (let [out (cold! b) on (block! b)]
+      (cir/condbr! (.f b) (.v (compare b cir/P-EQ v (const! b heap/RAISED))) out on)
+      (at! b out)
+      (cir/br! (.f b) to)
+      (at! b on)))
+  v)
 
 ;;; ---- sites ------------------------------------------------------------------------------------------
 ;;; Whether `a` is the word `key`, as a site remembers it (engine/site.coil, cases.coil `word-of`).
@@ -508,7 +521,7 @@
   (do
     (let [at (words! b all) c (.v (operand b code INT))
           entry (cir/load-mem! (.f b) cop/T-I64 c 0 8 false)
-          v (mapped! b (cir/none) entry [(.v at) c (const! b (len all))])]
+          v (raised! b (mapped! b (cir/none) entry [(.v at) c (const! b (len all))]))]
       (x VALUE v))))
 
 ;;; Values as words on the stack, where they are given to the runtime: their address.

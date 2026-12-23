@@ -266,7 +266,11 @@
         (if (may-leave? s) (made (leaves! s) (Type::Never))
           (do (done-only s n "an error")
             (let [x (made! (mut s) (tree/child n 0))]
-              (made (if (types/same? (.type x) (Type::Bytes)) (format a "(fail/stop! {})" (.code x)) (format a "(fail/raise! {})" (fit s n x (Type::Any)))) (Type::Never)))))
+              (made (let [text (types/same? (.type x) (Type::Bytes))]
+                      (cond (.throws (load (.m s))) (format a "(do ({} {}) {})" (if text "fail/say!" "fail/throw!") (if text (.code x) (fit s n x (Type::Any))) (goes-out s))
+                            text (format a "(fail/stop! {})" (.code x))
+                            :else (format a "(fail/raise! {})" (fit s n x (Type::Any)))))
+                    (Type::Never)))))
       (= t "new") (new! (mut s) n)
       (= t "array")
         (do (done-only s n "a new buffer")
@@ -450,8 +454,8 @@
             (and (tree/tag? part "args") (types/same? (.type x) (Type::Native)))
               (do (done-only s part "a call of a native function")
                   (let [given (tree/children part)]
-                    (made (kept-held s n (if (plain-rest? s given) (format a "(program/native! {} {})" (.code x) (words! (mut s) part))
-                                             (given! (mut s) given "" (format a "(program/native-given! {}" (.code x)))))
+                    (made (or-out s n (kept-held s n (if (plain-rest? s given) (format a "(program/native! {} {})" (.code x) (words! (mut s) part))
+                                                         (given! (mut s) given "" (format a "(program/native-given! {}" (.code x))))) (Type::Any))
                           (Type::Any))))
             :else (tree/fail part "only a function that has a name is called here, or a native one")))))
     x))
@@ -514,8 +518,8 @@
                       (Type::Any))))
             (let [given (tree/children (tree/child post (- count 1))) first (does s "value" (.code callee))
                   code (format a "(fn-enters_{} {})" (.name (get (.objects m) k)) (.code callee))]
-              (made (kept-held s n (if (plain-rest? s given) (format a "(program/enter! {} {})" code (words-after! (mut s) (tree/child post (- count 1)) first))
-                                       (given! (mut s) given first (format a "(program/enter-given! {}" code))))
+              (made (or-out s n (kept-held s n (if (plain-rest? s given) (format a "(program/enter! {} {})" code (words-after! (mut s) (tree/child post (- count 1)) first))
+                                                   (given! (mut s) given first (format a "(program/enter-given! {}" code)))) (Type::Any))
                     (Type::Any))))))))
 ;;; Whether what is given is values one by one, and then maybe all of the rest as it is.
 (defn plain-rest? [(s Scope) (given (ArrayList Node))] (-> bool)
@@ -550,6 +554,67 @@
       (Type::Words [] (.code x))
       (Type::Many [of] (if (types/same? (load of) (Type::Any)) (do (done-only s g "values in a buffer as words") (format (expansion-allocator) "(heap/words-of {})" (.code x))) (tree/fail g "only a buffer of values is spread")))
       (_ (tree/fail g "only the rest of the operands, or a buffer of values, is spread")))))
+
+;;; ---- errors that go out by what a function gives (`throws`) ------------------------------------------
+;;; Out of the function that is done, which gives nothing of its own then. What it held, and what it had put for
+;;; others to be given, is let go of.
+(defn goes-out [(s Scope)] (-> String)
+  (format (expansion-allocator) "(do (heap/unhold! whole-held-) (program/given-back! whole-given-) (return-from :whole {}))" (given-out (.gives s))))
+(defn given-out [(t Type)] (-> String)
+  (match t
+    (Type::Any [] "heap/RAISED") (Type::Nothing [] "(do)") (Type::Never [] "(do)")
+    (Type::Int [] "0") (Type::Code [] "0") (Type::Native [] "0") (Type::Float [] "0.0") (Type::Truth [] "false")
+    (Type::Bytes [] "(text/of \"\")") (Type::Many [_] "(heap/buffer! 0 0)")
+    (_ (types/empty-value t))))
+;;; What `code` gives, of type `type`, where it raised no error; `n` is its node. Where it is all that the function
+;;; gives, and of the same type, an error goes on as it is.
+(defn or-out [(s Scope) (n Node) (code String) (type Type)] (-> String)
+  (let [a (expansion-allocator) (mut tail) false]
+    (for [t (.tails s)] (when (= t (.id n)) (set! tail true)))
+    (cond (or (not (.throws (load (.m s)))) (built? s)) code
+          (and tail (and (types/same? type (Type::Any)) (types/same? (.gives s) (Type::Any)))) code
+          (or (never? type) (types/same? type (nothing))) (format a "(do {} (when (fail/raised?) {}))" code (goes-out s))
+          (types/same? type (Type::Any)) (format a "(let [r- {}] (when (= r- heap/RAISED) {}) r-)" code (goes-out s))
+          :else (format a "(let [r- {}] (when (fail/raised?) {}) r-)" code (goes-out s)))))
+;;; Whether what `n` says may raise an error, itself or in what it calls.
+(defn raises? [(m (ptr Model)) (n Node)] (-> bool)
+  (let [t (tree/tag n)]
+    (cond
+      (or (= t "raise") (= t "error") (= t "enter")) true
+      (= t "again")
+        (let [post (inner (tree/child n 0)) o (if (tree/tag? post "post") (model/operation-named (load m) (tree/text (tree/child post 0))) -1)]
+          (or (and (>= o 0) (.raises (get (.operations (load m)) o))) (any-raises? m n)))
+      (= t "post")
+        (let [parts (tree/children n) (mut is) false]
+          (for [i (range 1 (len parts))]
+            (when (tree/tag? (get parts i) "args")
+              (let [f (if (and (= i 1) (tree/tag? (get parts 0) "name")) (model/function-named (load m) (tree/text (get parts 0))) -1)]
+                (if (>= f 0) (when (.raises (get (.functions (load m)) f)) (set! is true))
+                    (when (or (> i 1) (not (vocabulary? (get parts 0)))) (set! is true))))))
+          (or is (any-raises? m n)))
+      :else (any-raises? m n))))
+(defn any-raises? [(m (ptr Model)) (n Node)] (-> bool)
+  (let [(mut is) false] (for [c (tree/children n)] (when (and (not is) (raises? m c)) (set! is true))) is))
+;;; Which functions and operations may: those that say an error, or run the program, and from there on.
+(defn find-raises! [(m (ptr Model))] (-> void)
+  (when (.throws (load m))
+    (let [(mut changed) true]
+      (while changed
+        (set! changed false)
+        (for [i (range 0 (len (.functions (load m))))]
+          (let [f (get (.functions (load m)) i)]
+            (when (and (not (.raises f)) (or (.runs f) (and (not (.given f)) (raises? m (.body f)))))
+              (set! changed true)
+              (set! (.raises (elem (field m functions) i)) true))))
+        (for [i (range 0 (len (.operations (load m))))]
+          (let [o (get (.operations (load m)) i)]
+            (when (not (.raises o))
+              (let [(mut is) (.runs o)]
+                (for [c (.cases o)] (when (raises? m c) (set! is true)))
+                (when is (set! changed true) (set! (.raises (elem (field m operations) i)) true))))))))))
+;;; What a function that may raise knows from its start, for `goes-out`.
+(defn whole-lets [(text String)] (-> String)
+  (if (contains? text "whole-held-") "whole-held- (heap/holds) whole-given- (program/given-at) " ""))
 
 ;;; ---- running the program --------------------------------------------------------------------------
 ;;; What runs functions of the program may let the collector run, so whatever a function of the
@@ -692,7 +757,7 @@
         (push-str! (mut out) ")")
         (let [code (finish! (mut out))
               whole (if on-stack (format a "(let [given-was- (program/given-at) r- {}] (program/given-back! given-was-) r-)" code) code)]
-          (made (if (.runs op) (kept-held s n whole) whole) (Type::Any)))))))
+          (made (let [held (if (.runs op) (kept-held s n whole) whole)] (if (.raises op) (or-out s n held (Type::Any)) held)) (Type::Any)))))))
 (defn element! [(s (mut Scope)) (of Made) (part Node)] (-> Made)
   (match (.type of)
     (Type::Many [type]
@@ -727,7 +792,7 @@
             (for [i (range 0 (len given))] (format! (mut out) " {}" (wanted! (mut s) (get given i) (.type (get (.params to) i)))))
             (push-str! (mut out) ")")
             (let [code (finish! (mut out))]
-              (made (if (.runs to) (held s (call-node name) code (types/same? (.gives to) (nothing))) code) (.gives to))))))))))
+              (made (let [at (call-node name) kept (if (.runs to) (held s at code (types/same? (.gives to) (nothing))) code)] (if (.raises to) (or-out s at kept (.gives to)) kept)) (.gives to))))))))))
 ;;; The node of a call, from that of the name called: the one before it, as a tree has them in order.
 (defn call-node [(name Node)] (-> Node) (Node :file (.file name) :id (- (.id name) 1)))
 ;;; A function of the description, built into compiled code in place: what it does, with what it is
@@ -1054,5 +1119,5 @@
         (format! (mut cells) "(mut {}) g-{} " code (.name p))))
     (let [x (made! (mut s) (.body f)) gives (.gives f)
           body (if (types/same? gives (nothing)) (.code x) (fit s (.body f) x gives))]
-      (format! (mut out) "] (-> {}) (let [{}] (block :whole {})))\n" (types/coil gives) (finish! (mut cells)) body))
+      (format! (mut out) "] (-> {}) (let [{}{}] (block :whole {})))\n" (types/coil gives) (finish! (mut cells)) (whole-lets body) body))
     (finish! (mut out))))

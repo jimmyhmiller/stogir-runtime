@@ -15,25 +15,29 @@
 (const BRANCH 3)     ; on, where a is true by the language's truth; to b where it is not
 (const JUMP 4)       ; to a
 (const RETURN 5)     ; a
+(const CAUGHT 6)     ; to = what was raised, where a handler begins
+(const RAISE 7)      ; a, an error
 
-;;; `line` is where in the program it is of, for what a program that fails says.
-(defstruct Instruction [(op i64) (to i64) (a i64) (b i64) (word i64) (args (ArrayList i64)) (site (ptr i64)) (line i64)])
+;;; `line` is where in the program it is of, for what a program that fails says. `handler`: which of the function's
+;;; handlers an error raised here goes to, or -1 where it goes out of the function.
+(defstruct Instruction [(op i64) (to i64) (a i64) (b i64) (word i64) (args (ArrayList i64)) (site (ptr i64)) (line i64) (handler i64)])
 ;;; The first `params` places are what it is given. `named` is the word of its name to the
 ;;; language, if it has one; `line` is what is made next is of.
-;;; `path` is the file it is in, or what else its text is said to be.
-(defstruct Function [(name String) (path String) (params i64) (places i64) (code (ArrayList Instruction)) (named i64) (line i64)])
+;;; `path` is the file it is in, or what else its text is said to be. `handlers`: the instruction each begins at, once it
+;;; is known; and `handler`, that of what is made next.
+(defstruct Function [(name String) (path String) (params i64) (places i64) (code (ArrayList Instruction)) (named i64) (line i64) (handlers (ArrayList i64)) (handler i64)])
 
 (defn function [(name String) (params i64)] (-> Function)
-  (Function :name name :path "" :params params :places params :code (ArrayList::new [Instruction] (malloc-allocator)) :named 0 :line 0))
+  (Function :name name :path "" :params params :places params :code (ArrayList::new [Instruction] (malloc-allocator)) :named 0 :line 0 :handlers (none) :handler -1))
 (defn none [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
 (defn instruction [(op i64) (to i64) (a i64) (b i64)] (-> Instruction)
-  (Instruction :op op :to to :a a :b b :word 0 :args (none) :site (site/none) :line 0))
+  (Instruction :op op :to to :a a :b b :word 0 :args (none) :site (site/none) :line 0 :handler -1))
 
 ;;; ---- making one ----------------------------------------------------------------------------------
 (defn place! [(f (mut Function))] (-> i64) (let [p (.places f)] (set! (.places f) (+ p 1)) p))
 (defn here [(f Function)] (-> i64) (len (.code f)))
 (defn add! [(f (mut Function)) (i Instruction)] (-> i64)
-  (let [at (here f) (mut x) i] (set! (.line x) (.line f)) (push! (mut (.code f)) x) at))
+  (let [at (here f) (mut x) i] (set! (.line x) (.line f)) (set! (.handler x) (.handler f)) (push! (mut (.code f)) x) at))
 
 (defn constant! [(f (mut Function)) (to i64) (word i64)] (-> void)
   (let [(mut i) (instruction CONSTANT to 0 0)] (set! (.word i) word) (add! (mut f) i) (do)))
@@ -53,6 +57,15 @@
     (cond (= (.op i) BRANCH) (set! (.b (elem (mut (.code f)) at)) target)
           (= (.op i) JUMP) (set! (.a (elem (mut (.code f)) at)) target)
           :else (panic "instruction {} goes nowhere else" at))))
+(defn caught! [(f (mut Function)) (to i64)] (-> void) (add! (mut f) (instruction CAUGHT to 0 0)) (do))
+(defn raise! [(f (mut Function)) (a i64)] (-> void) (add! (mut f) (instruction RAISE 0 a 0)) (do))
+;;; A handler, whose beginning is said later (`handles!`): what is made while it is `handler` raises to it.
+(defn handler! [(f (mut Function))] (-> i64) (push! (mut (.handlers f)) -1) (- (len (.handlers f)) 1))
+(defn handles! [(f (mut Function)) (handler i64) (at i64)] (-> void) (set! (mut (.handlers f)) handler at))
+;;; The instruction an error raised at `at` goes to, or -1. Only operations and `RAISE` raise any.
+(defn handler-of [(f Function) (at i64)] (-> i64)
+  (let [i (get (.code f) at)]
+    (if (and (>= (.handler i) 0) (or (= (.op i) OPERATE) (= (.op i) RAISE))) (get (.handlers f) (.handler i)) -1)))
 (defn return! [(f (mut Function)) (from i64)] (-> void) (add! (mut f) (instruction RETURN 0 from 0)) (do))
 
 (defn place [(f Function) (p i64)] (-> void) (when (or (< p 0) (>= p (.places f))) (panic "{}: there is no place {}" (.name f) p)))
@@ -68,9 +81,12 @@
               (= (.op i) BRANCH) (do (place f (.a i)) (when (or (< (.b i) 0) (>= (.b i) n)) (panic "{}: instruction {} branches nowhere" (.name f) k)))
               (= (.op i) JUMP) (when (or (< (.a i) 0) (>= (.a i) n)) (panic "{}: instruction {} jumps nowhere" (.name f) k))
               (= (.op i) RETURN) (place f (.a i))
+              (= (.op i) CAUGHT) (place f (.to i))
+              (= (.op i) RAISE) (place f (.a i))
               :else (panic "{}: instruction {} is of no kind" (.name f) k))))
+    (for [h (.handlers f)] (when (or (< h 0) (>= h n)) (panic "{}: a handler begins nowhere" (.name f))))
     (let [last (.op (get (.code f) (- n 1)))]
-      (when (not (or (= last JUMP) (= last RETURN))) (panic "{} runs past its end" (.name f))))))
+      (when (not (or (= last JUMP) (= last RETURN) (= last RAISE))) (panic "{} runs past its end" (.name f))))))
 
 (defn show [(f Function)] (-> void)
   (println "{} ({} given, {} places):" (.name f) (.params f) (.places f))
@@ -82,4 +98,6 @@
             (= (.op i) BRANCH) (println "  {}: unless p{} to {}" k (.a i) (.b i))
             (= (.op i) JUMP) (println "  {}: to {}" k (.a i))
             (= (.op i) RETURN) (println "  {}: give p{}" k (.a i))
+            (= (.op i) CAUGHT) (println "  {}: p{} = what was raised" k (.to i))
+            (= (.op i) RAISE) (println "  {}: raise p{}" k (.a i))
             :else (println "  {}: ?" k)))))

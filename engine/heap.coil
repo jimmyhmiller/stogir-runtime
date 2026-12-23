@@ -65,6 +65,8 @@
 (const TAGS 0x7ffc000000000000)
 (const OBJECT -1125899906842624)        ; 0xfffc000000000000: the tags, and the sign
 (const ABSENT 0x7ffc000000000001)
+;;; What a function gives that raised an error (engine/fail.coil `throw!`): no value, and nothing that any other gives.
+(const RAISED 0x7ffc000000000000)
 (const CONSTANTS 0x7ffc000000000002)    ; the language's first constant, and on from there
 
 (defn bits [(x f64)] (-> i64) (let [(mut y) x] (load (p/cast (ptr i64) (mut y)))))

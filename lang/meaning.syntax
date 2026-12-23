@@ -21,7 +21,8 @@ Part = @some('_' '...') | @all(Name '...') | @text(Quoted) | @any('_' !Word) | N
 
 # `count(NAME of SHAPE)`: how many of many nodes are of a shape.
 # ---- what it does ----------------------------------------------------------------------
-Expr "what it means" = @parameter('parameter') | Block | If | Return | Loop | Break | Refuse | Declare | Let | Scope | Closure | Variable | Constant | Natives | Each
+Expr "what it means" = @parameter('parameter') | Block | If | Return | Loop | Break | Try | Region | Leave | Raise | Find | Announce | Define | Renew
+     | @value('value' Name) | Refuse | Declare | Let | Scope | Closure | Variable | Constant | Natives | Each
      | @truth('truth' '(' Expr ')') | @symbol('name' Name) | @symbol('name' String) | @global('global' Name)
      | @true('true') | @false('false') | @nil('nil')
      | @count('count' '(' Name 'of' Name ')') | @whole([0-9]+) !Word Space | @do(Name '(' (Argument (',' Argument)*)? ')') | @child(Name);
@@ -37,13 +38,35 @@ Each     = @each('for' Name 'in' Name @with((',' @list(Name 'in' Name 'else' Exp
 If       = @if('if' Test Block ('else' Block)?);
 Loop     = @loop('loop' Block);
 Break    = @break('break' Unless) | @leave('break');
+# What is raised (`throws` in the language) as the first is done goes on in what is after `catch`, named there.
+# What is after `finally` is done however the first is left, and then that goes on: to its end, out of a
+# region around it, out of the function, or as the error it was.
+Try      = @try('try' Block 'catch' Name Block) | @finally('try' Block 'finally' Block);
+Raise    = @raise('raise' Expr);
+# A region is left to its end from anywhere in it, by the name it is given here or that the program gives it;
+# `leave "a" in n`: the outermost region "a" in the innermost n.
+Region   = @region('region' Mark Block);
+Leave    = @leaving('leave' Mark @among(('in' Mark)?));
+Mark     = @symbol(String) | @symbol(Name);
+# The nodes of a shape in others, however deep: but for those in nodes of a shape (`outside`), or in nodes
+# of a shape only (`through`). None is looked for in one that is found. Said in a block, for what is after it there.
+Find     = @find('find' Name '...' '=' Name 'in' Name @spread('...'?) (@outside('outside' Name) | @only('through' Name)));
+# A variable that is there from here on, holding e, and has no value yet (`early`) until `define`; or, `loosely`,
+# may have none after that too, where it is defined in a part that may be passed over. It may be of a kind.
+Announce = @announce('announce' Variable1 @kind(('as' Name)?) @loosely('loosely'?) '=' Expr);
+Define   = @define('define' Variable1 '=' Expr);
+# From here on the variable is another, with the value it had: closures made before have the one there was.
+Renew    = @renew('renew' Variable1);
 Return   = @return('return' Expr);
 # At one part, or at the one of many parts that is so many in (from 0), if there are that many.
 Refuse   = @refuse('refuse' String 'at' (@nth(Name '[' Number ']') | Name) Unless?);
 Unless   = @unless('unless' Test) | @when('if' Test);
 # Whether there is a variable of the name in the scope there is now (declared), or one that has
-# no value yet (unset), or one of the name anywhere (own): of this function.
+# no value yet (unset), or one of the name anywhere (own): of this function. Whether a variable, of this function or
+# one around it, may have no value yet (early), or is of a kind; whether there is such a region around (inside);
+# and whether there are any of many parts (any).
 Test     = @within('within' Name) | @looping('looping') | @own('own' Variable1) | @truth('truth' '(' Expr ')') | @same('same' Name Name)
+         | @inside('inside' Mark @among(('in' Mark)?)) | @early('early' Variable1) | @kinded('kind' Variable1 Name) | @some('any' Name)
          | @declared('declared' Variable1) | @unset('unset' Variable1);
 # `declare n = e` can be named after `e`, and `declare n then e` in it too. `else` is for where
 # no scope is around it.

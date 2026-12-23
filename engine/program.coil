@@ -69,9 +69,10 @@
 (defn given-at [] (-> i64) (.top (program)))
 (defn give! [(v i64)] (-> void)
   (let [p (program)]
-    (when (>= (.top p) WORDS) (fail/stop! (.beyond p)))
-    (store! (p/index (.words p) (.top p)) v)
-    (set! (.top p) (+ (.top p) 1))))
+    ; Once there is no room, what is given is given to nothing (`enter-given!`).
+    (if (>= (.top p) WORDS) (when (not (fail/raised?)) (fail/stopped! (.beyond p)) (do))
+        (do (store! (p/index (.words p) (.top p)) v)
+            (set! (.top p) (+ (.top p) 1))))))
 (defn give-some! [(w Words) (from i64) (to i64)] (-> void) (for [i (range from to)] (give! (heap/word-at w i))))
 (defn give-all! [(w Words)] (-> void) (give-some! w 0 (.count w)))
 (defn give-past! [(w Words) (n i64)] (-> void) (when (< n (.count w)) (give-some! w n (.count w))))
@@ -85,9 +86,9 @@
 (defn enter-given! [(word i64) (base i64)] (-> i64)
   (let [p (program) n (- (.top p) base)]
     (set! (.top p) base)
-    (enter-with! p (code-of word) word (p/index (.words p) base) n)))
+    (if (fail/raised?) heap/RAISED (enter-with! p (code-of word) word (p/index (.words p) base) n))))
 (defn native-given! [(word i64) (base i64)] (-> i64)
-  (let [p (program) f (p/cast (fnptr (cc/NativeCc::C) [(ptr i64) i64] i64) (p/cast (ptr i8) word)) r (f (p/index (.words p) base) (- (.top p) base))]
+  (let [p (program) f (p/cast (fnptr (cc/NativeCc::C) [(ptr i64) i64] i64) (p/cast (ptr i8) word)) r (if (fail/raised?) heap/RAISED (f (p/index (.words p) base) (- (.top p) base)))]
     (set! (.top p) base)
     r))
 
@@ -184,8 +185,7 @@
 ;;; where the program is begins with the frame that called it.
 (defn overflow :cc (cc/NativeCc::C) [(record u64)] (-> i64)
   (frames/from! (.base (code/caller record)))
-  (fail/stop! (.beyond (program)))
-  heap/ABSENT)
+  (let [r (fail/stopped! (.beyond (program)))] (frames/back!) r))
 (defn compiled? [(p (ptr Program)) (c (ptr Compiled))] (-> bool)
   (cond (= (.way p) COMPILED) true
         (= (.way p) BYTECODE) false
@@ -222,9 +222,10 @@
     (frames/entered! was)
     r))
 (defn interpreted! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (words (ptr i64))] (-> i64)
-  (when (or (and (> (.limit p) 0) (>= (.depth p) (.limit p))) (not (interpret/room? (.places (.function c))))) (fail/stop! (.beyond p)))
-  (set! (.depth p) (+ (.depth p) 1))
-  (as-bytecode! p c word words -1 false))
+  (if (or (and (> (.limit p) 0) (>= (.depth p) (.limit p))) (not (interpret/room? (.places (.function c)))))
+      (fail/stopped! (.beyond p))
+      (do (set! (.depth p) (+ (.depth p) 1))
+          (as-bytecode! p c word words -1 false))))
 ;;; Function `c` as bytecode, from the start (`from` -1) or from an instruction with the words of all
 ;;; its places, counted as entered already; `instead` of the compiled code that has the frame inside
 ;;; which it runs.

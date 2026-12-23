@@ -8,7 +8,7 @@
 ;;;
 ;;; The tree is what langkit's own parse would make of the same text, where there is no error.
 (module stogir-runtime.engine.parse)
-(import "coil.alloc" :use [malloc-allocator])
+(import "coil.alloc" :use [malloc-allocator Allocator])
 (import "coil.arraylist" :use [ArrayList])
 (import "coil.langkit.peg" :as peg :use [Op Node Tree])
 (import "coil.langkit.source" :use [Span])
@@ -23,8 +23,9 @@
 (defstruct Error [(at i64) (message String) (token String) (end bool) (bare bool)])
 
 ;;; What the parse is to do where the language says: the rule each recovery is in, the rule
-;;; that passes over what is wrong, and the rule that says what a token is.
-(defstruct Recovery [(within i64) (skip i64) (token i64)])
+;;; that passes over what is wrong, and the rule that says what a token is. `behind`: the rule that looks at the
+;;; space passed just before (`behind RULE`), or -1.
+(defstruct Recovery [(within i64) (skip i64) (token i64) (behind i64)])
 
 (defstruct State
   [(g peg/Grammar) (input String) (pos i64) (nodes (ArrayList Node))
@@ -35,6 +36,7 @@
    (quiet bool)         ; whether an error was said, and nothing more is until the recovery
    (errors (ArrayList Error))
    (quiet-at (ArrayList i64)) ; where an error is taken to be, that is said elsewhere
+   (spaced (ArrayList i64)) ; for each place of the text, where the space that ends there begins, or -1
    (depth i64)])
 (const DEPTH 20000)
 
@@ -44,8 +46,9 @@
     (when (< found 0) (panic "the grammar has no rule {}" name))
     found))
 ;;; Where the language says nowhere (`within` is ""), nothing more is said after the first error.
-(defn recovery [(g peg/Grammar) (within String) (skip String) (token String)] (-> Recovery)
-  (Recovery :within (if (= within "") -1 (rule-named g within)) :skip (if (= within "") -1 (rule-named g skip)) :token (rule-named g token)))
+(defn recovery [(g peg/Grammar) (within String) (skip String) (token String) (behind String)] (-> Recovery)
+  (Recovery :within (if (= within "") -1 (rule-named g within)) :skip (if (= within "") -1 (rule-named g skip)) :token (rule-named g token)
+            :behind (if (= behind "") -1 (rule-named g behind))))
 
 ;;; ---- running the tables ----------------------------------------------------------------------
 (defn token! [(s (mut State)) (start i64)] (-> void)
@@ -121,11 +124,22 @@
       matched)))
 (defn follows? [(word i64) (s (mut State))] (-> bool) (test! (.body (get (.rules (.g s)) word)) (mut s)))
 
+;;; Whether rule `r` matches somewhere in the space that ends here. It takes nothing.
+(defn behind? [(r i64) (s (mut State))] (-> bool)
+  (let [here (.pos s) from (get (.spaced s) here) (mut found) false]
+    (when (>= from 0)
+      (for [at (range from here)] (when (not found) (set! (.pos s) at) (set! found (test! (.body (get (.rules (.g s)) r)) (mut s))))))
+    (set! (.pos s) here)
+    found))
 (defn call! [(r i64) (s (mut State))] (-> bool)
+  (if (= r (.behind (.recovery s))) (behind? r (mut s)) (rule! r (mut s))))
+(defn rule! [(r i64) (s (mut State))] (-> bool)
   (let [rule (get (.rules (.g s)) r) start (.pos s)]
     (when (= r (.space (.g s))) (set! (.spacing s) (+ (.spacing s) 1)))
     (let [ok (run! (.body rule) (mut s))]
-      (when (= r (.space (.g s))) (set! (.spacing s) (- (.spacing s) 1)))
+      (when (= r (.space (.g s)))
+        (set! (.spacing s) (- (.spacing s) 1))
+        (when (and ok (> (.pos s) start)) (set! (mut (.spaced s)) (.pos s) start)))
       (when (and ok (= r (.token (.recovery s)))) (token! (mut s) start))
       (cond
         ; It has to match here: its sentence is the error, and it is taken to have matched nothing.
@@ -180,6 +194,9 @@
         (set! (.len (.errors s)) said) (set! (.quiet s) quiet))
       ok)))
 
+(defn unspaced [(a (dyn Allocator)) (input String)] (-> (ArrayList i64))
+  (let [(mut out) (ArrayList::new [i64] a)] (for [_ (range 0 (+ (len input) 1))] (push! (mut out) -1)) out))
+
 ;;; ---- the whole --------------------------------------------------------------------------------
 (defstruct Parsed [(tree Tree) (errors (ArrayList Error))])
 
@@ -188,7 +205,7 @@
 (defn parse [(g peg/Grammar) (r Recovery) (input String) (quiet-at (ArrayList i64))] (-> Parsed)
   (let [a (malloc-allocator)
         (mut s) (State :g g :input input :pos 0 :nodes (ArrayList::new [Node] a) :recovery r :testing 0 :spacing 0 :last 0
-                       :quiet false :errors (ArrayList::new [Error] a) :quiet-at quiet-at :depth 0)]
+                       :quiet false :errors (ArrayList::new [Error] a) :quiet-at quiet-at :spaced (unspaced a input) :depth 0)]
     (push! (mut (.nodes s)) (Node :tag "" :span (Span :lo 0 :hi (len input)) :end 0 :kind peg/CAPTURE))
     (let [ok (run! (.body (get (.rules g) (.start g))) (mut s))]
       (when (or (not ok) (< (.pos s) (len input)))
@@ -201,7 +218,7 @@
 (defn last-token [(g peg/Grammar) (r Recovery) (input String) (lo i64) (hi i64)] (-> Last)
   (let [a (malloc-allocator)
         (mut s) (State :g g :input input :pos lo :nodes (ArrayList::new [Node] a) :recovery r :testing 1 :spacing 0 :last lo
-                       :quiet false :errors (ArrayList::new [Error] a) :quiet-at (ArrayList::new [i64] a) :depth 0)
+                       :quiet false :errors (ArrayList::new [Error] a) :quiet-at (ArrayList::new [i64] a) :spaced (unspaced a input) :depth 0)
         (mut found) (Last :at lo :text (piece input lo hi)) (mut going) true]
     (while going
       (when (>= (.space g) 0) (run! (.body (get (.rules g) (.space g))) (mut s)))
@@ -212,4 +229,5 @@
                 (set! found (Last :at start :text (piece input start (.pos s))))
                 (set! (.pos s) (+ start 1))))))
     (free! (mut (.nodes s)))
+    (free! (mut (.spaced s)))
     found))

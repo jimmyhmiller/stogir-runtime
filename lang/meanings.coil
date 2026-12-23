@@ -113,6 +113,19 @@
   (when (< (model/function-named (load (.m g)) "global") 0) (tree/fail n "nothing says what a global is (globals)"))
   (format (expansion-allocator) "(meaning-global {})" (text-of! (mut g) (tree/child n 0))))
 
+;;; The patterns of a shape, as a slice.
+(defn shape-patterns! [(g (mut Gen)) (n Node)] (-> String)
+  (let [name (tree/text n) (mut out) (StringBuilder::new (expansion-allocator)) (mut known) false]
+    (for [s (.shapes g)]
+      (when (= (tree/name-of s) name)
+        (set! known true)
+        (for [i (range 1 (tree/count-of s))] (format! (mut out) " {}" (pattern! (mut g) (tree/child s i))))))
+    (when (not known) (tree/fail n "there is no shape of this name"))
+    (format (expansion-allocator) "[{}]" (finish! (mut out)))))
+;;; What a region is called, and in which one it is to be, or "" for any.
+(defn mark! [(g (mut Gen)) (n Node)] (-> String) (name-text! (mut g) n))
+(defn among! [(g (mut Gen)) (n Node)] (-> String) (if (= (tree/count-of n) 0) "\"\"" (mark! (mut g) (tree/child n 0))))
+
 ;;; ---- expressions -------------------------------------------------------------------------------
 ;;; Whether an expression is a word fixed when the program is compiled: what a fixed operand is given.
 (defn word! [(g (mut Gen)) (n Node)] (-> String)
@@ -121,13 +134,7 @@
         (tree/tag? n "nil") "meaning-nil"
         (tree/tag? n "whole") (tree/text n)
         (tree/tag? n "count")
-          (let [name (tree/text (tree/child n 1)) (mut out) (StringBuilder::new (expansion-allocator)) (mut known) false]
-            (for [s (.shapes g)]
-              (when (= (tree/name-of s) name)
-                (set! known true)
-                (for [i (range 1 (tree/count-of s))] (format! (mut out) " {}" (pattern! (mut g) (tree/child s i))))))
-            (when (not known) (tree/fail n "there is no shape of this name"))
-            (format (expansion-allocator) "(meaning/count-of {} [{}])" (all-of g (tree/child n 0)) (finish! (mut out))))
+          (format (expansion-allocator) "(meaning/count-of {} {})" (all-of g (tree/child n 0)) (shape-patterns! (mut g) (tree/child n 1)))
         (and (tree/tag? n "child") (whole-part? g (tree/text (tree/child n 0))))
           (match (part-named g (tree/text (tree/child n 0))) (Some [p] (.code p)) (None [] ""))
         :else (tree/fail n "a fixed operand is given a name, a global or a whole number")))
@@ -142,6 +149,26 @@
       (tree/tag? n "loop") (format a "(do (meaning/loop! c) {} (meaning/loop-end! c) -1)" (expr! (mut g) (tree/child n 0)))
       (tree/tag? n "leave") "(do (meaning/leave! c) -1)"
       (tree/tag? n "each") (each! (mut g) n)
+      (tree/tag? n "try")
+        (let [h (fresh! (mut g) "try") over (fresh! (mut g) "over") lets (fresh! (mut g) "lets")]
+          (format a "(let [{} (meaning/try! c)] {} (let [{} (meaning/jump! c) {} (meaning/lets c)] (meaning/let! c {} (meaning/catch! c {})) {} (meaning/unlet! c {}) (meaning/to! c {} (meaning/here c))) -1)"
+                  h (expr! (mut g) (tree/child n 0)) over lets (quoted (tree/text (tree/child n 1))) h (expr! (mut g) (tree/child n 2)) lets over))
+      (tree/tag? n "finally")
+        (let [first (expr! (mut g) (tree/child n 0)) last (expr! (mut g) (tree/child n 1)) r (fresh! (mut g) "ways")]
+          (format a "(do (meaning/finally! c) {} (let [{} (meaning/finally-done! c)] {} (meaning/go-on! c {})) -1)" first r last r))
+      (tree/tag? n "raise") (format a "(do (meaning/raise! c (meaning/given {})) -1)" (expr! (mut g) (tree/child n 0)))
+      (tree/tag? n "region") (format a "(do (meaning/region! c {}) {} (meaning/region-end! c) -1)" (mark! (mut g) (tree/child n 0)) (expr! (mut g) (tree/child n 1)))
+      (tree/tag? n "leaving") (format a "(do (meaning/leave-region! c {} {}) -1)" (mark! (mut g) (tree/child n 0)) (among! (mut g) (tree/child n 1)))
+      (tree/tag? n "find") (tree/fail n "what is found is for the rest of a block: { find … }")
+      (tree/tag? n "announce")
+        (format a "(do (meaning/announce! c {} {} {} {} (meaning/given {})) -1)" (name-node! (mut g) (tree/child n 0)) (name-text! (mut g) (tree/child n 0))
+                (if (= (tree/count-of (tree/child n 1)) 0) "\"\"" (quoted (tree/text (tree/child (tree/child n 1) 0))))
+                (if (= (tree/text (tree/child n 2)) "loosely") "true" "false") (expr! (mut g) (tree/child n 3)))
+      (tree/tag? n "define") (format a "(do (meaning/define-named! c {} (meaning/given {})) -1)" (name-text! (mut g) (tree/child n 0)) (expr! (mut g) (tree/child n 1)))
+      (tree/tag? n "renew") (format a "(do (meaning/renew! c {}) -1)" (name-text! (mut g) (tree/child n 0)))
+      (tree/tag? n "value")
+        (do (when (< (model/constant-named (load (.m g)) (tree/text (tree/child n 0))) 0) (tree/fail n "the value has no such variant that is one value"))
+            (format a "(meaning/constant! c {})" (run/constant-code (model/constant-named (load (.m g)) (tree/text (tree/child n 0))))))
       ; The same, of what another meaning makes of each.
       (tree/tag? n "maps")
         (let [xs (fresh! (mut g) "xs") x (fresh! (mut g) "x")]
@@ -215,10 +242,19 @@
 (defn block! [(g (mut Gen)) (n Node)] (-> String)
   (let [a (expansion-allocator) lets (fresh! (mut g) "lets") v (fresh! (mut g) "v") (mut out) (StringBuilder::new a)]
     (format! (mut out) "(let [{} (meaning/lets c) (mut {}) -1]" lets v)
-    (for [step (tree/children n)]
-      (if (tree/tag? step "spread")
-          (let [x (fresh! (mut g) "x")] (format! (mut out) " (for [{} {}] (set! {} (mean c {})))" x (all-of g (tree/child step 0)) v x))
-          (format! (mut out) " (set! {} {})" v (expr! (mut g) step))))
+    (let [(mut found) 0]
+      (for [step (tree/children n)]
+        (cond (tree/tag? step "spread")
+                (let [x (fresh! (mut g) "x")] (format! (mut out) " (for [{} {}] (set! {} (mean c {})))" x (all-of g (tree/child step 0)) v x))
+              (tree/tag? step "find")
+                (let [xs (fresh! (mut g) "found") from (tree/child step 2) how (tree/child step 4)]
+                  (format! (mut out) " (let [{} (meaning/gather {} {} {} {})]" xs
+                           (if (= (tree/text (tree/child step 3)) "") (format a "(meaning/nodes [{}])" (part-node! (mut g) from)) (all-of g from))
+                           (shape-patterns! (mut g) (tree/child step 1)) (shape-patterns! (mut g) (tree/child how 0)) (if (tree/tag? how "only") "true" "false"))
+                  (push! (mut (.parts g)) (Part :name (tree/name-of step) :index -1 :all true :code "" :node xs :whole false))
+                  (set! found (+ found 1)))
+              :else (format! (mut out) " (set! {} {})" v (expr! (mut g) step))))
+      (for [_ (range 0 found)] (pop! (mut (.parts g))) (push-str! (mut out) ")")))
     (format! (mut out) " (meaning/unlet! c {}) {})" lets v)
     (finish! (mut out))))
 
@@ -230,6 +266,10 @@
           (tree/tag? t "same") (format a "(= {} {})" (text-of! (mut g) (tree/child t 0)) (text-of! (mut g) (tree/child t 1)))
           (tree/tag? t "declared") (format a "(meaning/declared? c {})" (name-text! (mut g) (tree/child t 0)))
           (tree/tag? t "own") (format a "(meaning/own? c {})" (name-text! (mut g) (tree/child t 0)))
+          (tree/tag? t "inside") (format a "(meaning/inside? c {} {})" (mark! (mut g) (tree/child t 0)) (among! (mut g) (tree/child t 1)))
+          (tree/tag? t "early") (format a "(meaning/early? c {})" (name-text! (mut g) (tree/child t 0)))
+          (tree/tag? t "kinded") (format a "(meaning/kind? c {} {})" (name-text! (mut g) (tree/child t 0)) (quoted (tree/text (tree/child t 1))))
+          (tree/tag? t "some") (format a "(> (len {}) 0)" (all-of g (tree/child t 0)))
           (tree/tag? t "unset") (format a "(meaning/unset? c {})" (name-text! (mut g) (tree/child t 0)))
           :else (tree/fail t "this is known only as the program runs: here it is to be known as it is compiled (within, same)"))))
 

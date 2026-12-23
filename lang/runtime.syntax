@@ -7,8 +7,8 @@ comment Comment;
 
 File = Space @file(Item*) !.;
 Item "a declaration" = Language | Use | Grammar | Recover | Tokens | Errors | Limit | Bytecode
-     | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives | Functions
-     | Kept | Fibers | Raises | Uncaught;
+     | Behind | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives | Functions
+     | Kept | Fibers | Raises | Uncaught | Throws;
 
 # ---- the language as a whole ------------------------------------------------------
 Language = @language('language' Name);
@@ -20,6 +20,9 @@ Meaning  = @meaning('meaning' String);
 Recover  = @recover('recover' Name 'after' Name);
 # What an error is at: the token there, by this rule; where none is, the rule's label is the error.
 Tokens   = @tokens('tokens' Name);
+# This rule of the grammar looks behind: it matches, taking nothing, where it does so somewhere in the space
+# passed just before.
+Behind   = @behind('behind' Name);
 # What a program that is refused, or that fails as it runs, says: of a part of it (`token`), of its
 # end, or of none, for those messages; and then of each function it is in, the outermost the script.
 # The status it ends with, if it is refused or if it fails.
@@ -64,6 +67,9 @@ Fibers = @fibers('fibers' '(' Name ')' '=' Expr);
 # What an error the runtime says is to a program that can go on after it (from its text), and what
 # a program ends with where nothing does (from the value).
 Raises   = @raises('raises' '(' Name ')' '=' Expr);
+# An error goes out of each function that does not catch it, by what that gives (engine/fail.coil): a meaning
+# catches it (`try … catch`). Without this an error ends the program, or the fiber it is in.
+Throws   = @throws('throws');
 Uncaught = @uncaught('uncaught' '(' Name ')' '=' Expr);
 # What is run where a value of the type is entered (`enter`): a Code.
 Enters = @enters('enters' '(' Name ':' Type ')' '=' Expr);

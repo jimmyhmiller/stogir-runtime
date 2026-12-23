@@ -84,14 +84,23 @@
 ;;; ---- compiling --------------------------------------------------------------------------------------------
 ;;; A variable: its place, which holds a cell where `cell`; and the number of its declaration, the
 ;;; same in both goings-through.
-;;; Until it is `set`, it has no value yet: it is declared, and its value is being made.
-(defstruct Var [(name String) (place i64) (depth i64) (cell bool) (declared i64) (set bool)])
+;;; Until it is `set`, it has no value yet: it is declared, and its value is being made. `loose`: it may have none after
+;;; that too. `kind`: what the meaning that announced it says it is.
+(defstruct Var [(name String) (place i64) (depth i64) (cell bool) (declared i64) (set bool) (loose bool) (kind String)])
 ;;; A variable of a function around this one: from one of its variables (`local`) or its own captures.
 (defstruct Capture [(name String) (local bool) (index i64)])
 (defstruct Context
   [(f ir/Function) (kind String) (outer i64) (vars (ArrayList Var)) (depth i64) (captures (ArrayList Capture))
-   (within (ArrayList Within)) (loops (ArrayList Loop)) (given i64) (constants i64) (slot i64)])
+   (within (ArrayList Within)) (regions (ArrayList Region)) (loops (ArrayList Loop)) (given i64) (constants i64) (slot i64)])
 (defstruct Within [(name String) (depth i64)])
+;;; What is left from within to its end (`jumps`), by its name; or, `finally`, what is passed through wherever something
+;;; around it is gone to: `ways` are where to, and `what` holds what is returned or was raised. `handler`: the one
+;;; there was around it, and its own.
+(defstruct Region [(name String) (jumps (ArrayList i64)) (finally bool) (ways (ArrayList Way)) (what i64) (around i64) (own i64)])
+;;; To the end of the region of this number, or out of the function (RETURNS), or as an error (RAISES).
+(defstruct Way [(to i64) (jumps (ArrayList i64)) (flag i64)])
+(const RETURNS -1)
+(const RAISES -2)
 (defstruct Loop [(top i64) (breaks (ArrayList i64))])
 ;;; Whether a node is, to a pattern of another tag, its one part.
 (defn through? [(n Node)] (-> bool)
@@ -148,7 +157,7 @@
       (refuse! c n (.locals-said (load (.format c)))))
     (set! (.declared c) (+ k 1))
     (when (.first c) (push! (field c captured) false))
-    (push! (field x vars) (Var :name name :place (place! c) :depth (.depth x) :cell cell :declared k :set false))
+    (push! (field x vars) (Var :name name :place (place! c) :depth (.depth x) :cell cell :declared k :set false :loose false :kind ""))
     ; Its cell is there from the start, so that a closure made before the value can capture it.
     (when cell (let [v (get (.vars x) (- (len (.vars x)) 1))] (ir/operate! (function c) (.place v) (.cell (.operations c)) (args [(nil! c)]))))
     (- (len (.vars x)) 1)))
@@ -267,7 +276,131 @@
     (let [f (load (.format c)) g (load (function c))
           d (if (> target at) (bytecode/between f g (+ at 1) target) (bytecode/between f g target (+ at 1)))]
       (when (>= d (bytecode/room (.jump f))) (refuse! c (node c) (if (> target at) (.ahead-said f) (.back-said f)))))))
-(defn return! [(c (ptr Compiling)) (value i64)] (-> void) (ir/return! (function c) value))
+;;; Out of the function with `value`, by way of what is to be done first.
+(defn return! [(c (ptr Compiling)) (value i64)] (-> void) (go! c RETURNS value))
+
+;;; ---- regions, and errors ---------------------------------------------------------------------------------------
+(defn new-region! [(c (ptr Compiling)) (name String) (finally bool)] (-> i64)
+  (let [x (context c)]
+    (push! (field x regions) (Region :name name :jumps (no-args) :finally finally :ways (ArrayList::new [Way] (malloc-allocator)) :what -1 :around -1 :own -1))
+    (- (len (.regions x)) 1)))
+(defn region! [(c (ptr Compiling)) (name String)] (-> void) (new-region! c name false) (do))
+(defn region-end! [(c (ptr Compiling))] (-> void)
+  (let [x (context c) k (- (len (.regions x)) 1)]
+    (for [j (.jumps (get (.regions x) k))] (to! c j (here c)))
+    (pop! (field x regions))
+    (do)))
+;;; The innermost region called so, or the outermost in the innermost one called `among`; or -1.
+(defn region-named [(c (ptr Compiling)) (name String) (among String)] (-> i64)
+  (let [regions (.regions (context c)) (mut found) -1 (mut around) -1]
+    (if (= among "")
+        (for [i (range 0 (len regions))] (when (= (.name (get regions i)) name) (set! found i)))
+        (do (for [i (range 0 (len regions))] (when (= (.name (get regions i)) among) (set! around i)))
+            (when (>= around 0)
+              (for [i (range around (len regions))] (when (and (< found 0) (= (.name (get regions i)) name)) (set! found i))))))
+    found))
+(defn inside? [(c (ptr Compiling)) (name String) (among String)] (-> bool) (>= (region-named c name among) 0))
+(defn leave-region! [(c (ptr Compiling)) (name String) (among String)] (-> void)
+  (let [k (region-named c name among)]
+    (if (>= k 0) (go! c k -1)
+        (when (and (not (.first c)) (= (len (.refusals c)) 0)) (panic "a meaning leaves {}, which is nowhere around it" name)))))
+;;; To the end of region `to`, or RETURNS with `value`, or RAISES it; first through the innermost region between here and
+;;; there that is `finally`, which goes on from its end (`go-on!`).
+(defn go! [(c (ptr Compiling)) (to i64) (value i64)] (-> void)
+  (let [x (context c) (mut through) -1]
+    (for [i (range (+ (max to -1) 1) (len (.regions x)))] (when (.finally (get (.regions x) i)) (set! through i)))
+    (cond (>= through 0)
+            (let [r (elem (field x regions) through) (mut way) -1]
+              (for [i (range 0 (len (.ways r)))] (when (= (.to (get (.ways r) i)) to) (set! way i)))
+              (when (< way 0)
+                (push! (field r ways) (Way :to to :jumps (no-args) :flag (place! c)))
+                (set! way (- (len (.ways r)) 1)))
+              (when (>= value 0) (ir/move! (function c) (.what r) value))
+              (push! (field (elem (field r ways) way) jumps) (jump! c)))
+          (= to RETURNS) (ir/return! (function c) value)
+          (= to RAISES) (ir/raise! (function c) value)
+          :else (push! (field (elem (field x regions) to) jumps) (jump! c)))))
+(defn raise! [(c (ptr Compiling)) (value i64)] (-> void) (ir/raise! (function c) value))
+
+;;; What is made from here raises to a handler of its own, until `catch!`, where that begins with what was raised.
+(defstruct Try [(own i64) (around i64)])
+(defn try! [(c (ptr Compiling))] (-> Try)
+  (let [f (function c) around (.handler f) own (ir/handler! f)]
+    (set! (.handler f) own)
+    (Try :own own :around around)))
+;;; What was tried is over, and may be left (`jump!`) before this.
+(defn catch! [(c (ptr Compiling)) (t Try)] (-> i64)
+  (let [f (function c) to (place! c)]
+    (set! (.handler f) (.around t))
+    (ir/handles! f (.own t) (here c))
+    (ir/caught! f to)
+    to))
+;;; What is made from here is left only by way of what is made after `finally-done!`.
+(defn finally! [(c (ptr Compiling))] (-> void)
+  (let [k (new-region! c "" true) r (elem (field (context c) regions) k) what (place! c) t (try! c)]
+    (set! (.what r) what)
+    (set! (.around r) (.around t))
+    (set! (.own r) (.own t))))
+;;; Its end: each way out of it says by its flag which it is, and all go on from here. What is done now is around it.
+(defn finally-done! [(c (ptr Compiling))] (-> Region)
+  (let [x (context c) f (function c) (mut over) (no-args) k (- (len (.regions x)) 1)]
+    (when (not (.finally (get (.regions x) k))) (panic "a region is not ended where what is done finally begins"))
+    (push! (mut over) (jump! c))
+    (let [r (elem (field x regions) k) error (catch! c (Try :own (.own r) :around (.around r))) flag (place! c)]
+      (ir/move! f (.what r) error)
+      (push! (field r ways) (Way :to RAISES :jumps (args [(jump! c)]) :flag flag)))
+    (let [r (get (.regions x) k) none (- (len (.ways r)) 0)]
+      ; By none of the ways, and then by each.
+      (for [w (range 0 (+ none 1))]
+        (let [jumps (if (= w none) over (.jumps (get (.ways r) w)))]
+          (for [j jumps] (to! c j (here c)))
+          (for [i (range 0 none)] (ir/constant! f (.flag (get (.ways r) i)) (if (= i w) (.yes (.operations c)) (.no (.operations c)))))
+          (when (= w none) (ir/move! f (.what r) (.flag (get (.ways r) 0))))
+          ; The last goes on as it is.
+          (when (< w none) (push! (mut (.jumps (elem (field (elem (field x regions) k) ways) w))) (jump! c)))))
+      (let [done (get (.regions x) k)]
+        (for [w (range 0 none)] (let [jumps (.jumps (get (.ways done) w))] (to! c (get jumps (- (len jumps) 1)) (here c))))
+        (pop! (field x regions))
+        done))))
+;;; What was done finally is over: on to where each way goes, or past it all.
+(defn go-on! [(c (ptr Compiling)) (r Region)] (-> void)
+  (for [w (.ways r)]
+    (let [over (branch! c (.flag w))]
+      (go! c (.to w) (if (< (.to w) 0) (.what r) -1))
+      (to! c over (here c)))))
+
+;;; ---- variables that are there before they have a value ---------------------------------------------------------
+(defn announce! [(c (ptr Compiling)) (n Node) (name String) (kind String) (loose bool) (value i64)] (-> void)
+  (let [k (declare! c n name) v (elem (field (context c) vars) k)]
+    (set! (.kind v) kind)
+    (set! (.loose v) loose)
+    (put! c (load v) value)))
+(defn put! [(c (ptr Compiling)) (v Var) (value i64)] (-> void)
+  (if (.cell v) (do (operate! c (.set-cell (.operations c)) (args [(.place v) value])) (do)) (ir/move! (function c) (.place v) value)))
+(defn local-named [(c (ptr Compiling)) (name String)] (-> i64)
+  (let [vars (.vars (context c)) (mut at) -1]
+    (for [i (range 0 (len vars))] (when (= (.name (get vars i)) name) (set! at i)))
+    (when (< at 0) (panic "{} is given a value or renewed where this function has no such variable" name))
+    at))
+(defn define-named! [(c (ptr Compiling)) (name String) (value i64)] (-> void)
+  (let [k (local-named c name)] (put! c (get (.vars (context c)) k) value) (ready! c k)))
+(defn renew! [(c (ptr Compiling)) (name String)] (-> void)
+  (let [v (get (.vars (context c)) (local-named c name))]
+    (when (.cell v)
+      (let [now (operate! c (.get-cell (.operations c)) (args [(.place v)]))]
+        (ir/operate! (function c) (.place v) (.cell (.operations c)) (args [now]))))))
+;;; The variable a name is, of this function or one around it, if there is one.
+(defn var-named [(c (ptr Compiling)) (name String)] (-> (ptr Var))
+  (let [(mut at) (.current c) (mut found) (p/cast (ptr Var) 0)]
+    (while (and (>= at 0) (= (p/cast i64 found) 0))
+      (let [x (elem (field c contexts) at)]
+        (for [i (range 0 (len (.vars x)))] (when (= (.name (get (.vars x) i)) name) (set! found (elem (field x vars) i))))
+        (set! at (.outer x))))
+    found))
+(defn early? [(c (ptr Compiling)) (name String)] (-> bool)
+  (let [v (var-named c name)] (and (!= (p/cast i64 v) 0) (or (.loose v) (not (.set v))))))
+(defn kind? [(c (ptr Compiling)) (name String) (kind String)] (-> bool)
+  (let [v (var-named c name)] (and (!= (p/cast i64 v) 0) (= (.kind v) kind))))
 
 (defn loop! [(c (ptr Compiling))] (-> void)
   (push! (field (context c) loops) (Loop :top (here c) :breaks (ArrayList::new [i64] (malloc-allocator)))))
@@ -298,7 +431,7 @@
   (let [a (malloc-allocator) outer (.current c)]
     (push! (field c contexts) (Context :f (ir/function name (+ 2 (len params) (if (= takes "") 0 1))) :kind kind :outer outer :vars (ArrayList::new [Var] a)
                                        :depth (if (= kind "script") 0 1) :captures (ArrayList::new [Capture] a)
-                                       :within (ArrayList::new [Within] a) :loops (ArrayList::new [Loop] a) :given 2 :constants 0 :slot -1))
+                                       :within (ArrayList::new [Within] a) :regions (ArrayList::new [Region] a) :loops (ArrayList::new [Loop] a) :given 2 :constants 0 :slot -1))
     (set! (.current c) (- (len (.contexts c)) 1))
     (set! (.named (function c)) named)
     (set! (.path (function c)) (.path c))
@@ -410,6 +543,18 @@
         (for [x shapes] (when (not is) (set! is (part-fits? x k (mut own)))))
         (when is (set! n (+ n 1)))))
     n))
+;;; The nodes that fit a shape in these, however deep, as they are written: in none of a shape `stop`, or, `only`, in
+;;; no others. What is in one that fits is not looked at.
+(defn gather [(from (ArrayList Node)) (want (slice Pattern)) (stop (slice Pattern)) (only bool)] (-> (ArrayList Node))
+  (let [(mut out) (no-nodes)] (for [n from] (gather! n want stop only (mut out))) out))
+(defn gather! [(n Node) (want (slice Pattern)) (stop (slice Pattern)) (only bool) (out (mut (ArrayList Node)))] (-> void)
+  (cond (fits-one? n want) (push! (mut out) n)
+        (= (fits-one? n stop) only) (for [k (children n)] (gather! k want stop only (mut out)))
+        :else (do)))
+(defn fits-one? [(n Node) (shapes (slice Pattern))] (-> bool)
+  (let [(mut is) false (mut own) (bindings)]
+    (for [x shapes] (when (not is) (set! is (part-fits? x n (mut own)))))
+    is))
 (defn no-meaning [(at Node) (tag String)] (-> i64)
   (panic "line {}: no meaning of a {} fits it" (line at) tag))
 (defn names [(xs (slice String))] (-> (slice String)) xs)
@@ -458,13 +603,13 @@
 ;;; ---- a program --------------------------------------------------------------------------------------------
 (extern exit :cc (cc/NativeCc::C) [i32] (-> void))
 ;;; The tree the grammar makes of a program's text, or the program ends with what is wrong there.
-(defn parse [(notation String) (through (ArrayList String)) (once (ArrayList String)) (within String) (skip String) (token String)
+(defn parse [(notation String) (through (ArrayList String)) (once (ArrayList String)) (within String) (skip String) (token String) (behind String)
              (path String) (program String)] (-> (ptr Source))
   (let [a (malloc-allocator)]
     (match (grammar/read notation a)
       (Err [d] (panic "the grammar of the language: {}" (.message d)))
       (Ok [g]
-        (let [r (parse/recovery g within skip token) parsed (parse/parse g r program (ArrayList::new [i64] a))]
+        (let [r (parse/recovery g within skip token behind) parsed (parse/parse g r program (ArrayList::new [i64] a))]
           (box! a Source (Source :path path :text program :tree (.tree parsed) :through through :once once :lines (line-starts program)
                                  :grammar g :recovery r :errors (.errors parsed))))))))
 (defn broken? [(s (ptr Source))] (-> bool) (> (len (.errors s)) 0))

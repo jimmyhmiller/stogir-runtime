@@ -22,6 +22,7 @@
 (import "coil.primitive" :as p)
 (import "coil.cc" :as cc)
 (import "stogir-runtime.engine.heap" :as heap)
+(import "stogir-runtime.engine.fail" :as fail)
 (import "stogir-runtime.engine.ir" :as ir)
 (import "stogir-runtime.engine.site" :as site)
 (import "stogir-runtime.engine.symbols" :as symbols)
@@ -49,6 +50,7 @@
 ;;; All that is had is reached; `major`: whether nothing was before.
 (defn all! [(given (ptr i64)) (major bool)] (-> void)
   (heap/visit-value! given)
+  (when (fail/raised?) (heap/visit-value! (fail/pending-at)))
   (when (.started (fiber/fibers)) (fiber/put-away!) (senders!))
   (when (not (.started (fiber/fibers))) (hands!))
   (let [all (program/functions)]
