@@ -15,6 +15,7 @@
 (import "coil.primitive" :as p)
 (import "coil.cc" :as cc)
 (import "coil.var" :use [var-static])
+(import "coil.os" :as os)
 (import "stogir-runtime.engine.heap" :as heap)
 (import "stogir-runtime.engine.frames" :as frames)
 (import "stogir-runtime.engine.interpret" :as interpret)
@@ -22,13 +23,35 @@
 (import "stogir-runtime.engine.fail" :as fail)
 
 ;;; What of the machine a fiber has while another runs is on its own stack: the registers a function
-;;; keeps for whoever called it, and under them where to go on. Its context is one word, the address
-;;; of those. This is so on x86-64 as Unix calls functions; another machine needs a SWITCH of its own.
-;;;
-;;; SWITCH (from, to): push rbp, rbx, r12, r13, r14, r15; [from] = rsp; rsp = [to]; pop them; ret.
-(const SWITCH [0x55 0x53 0x41 0x54 0x41 0x55 0x41 0x56 0x41 0x57 0x48 0x89 0x27 0x48 0x8b 0x26
-               0x41 0x5f 0x41 0x5e 0x41 0x5d 0x41 0x5c 0x5b 0x5d 0xc3])
-(const KEPT 6)          ; how many registers those are
+;;; keeps for whoever called it, and with them where to go on. Its context is one word, the address
+;;; of those. `switch-registers!` (from, to) puts them on the stack, keeps where that is in `from`, and takes
+;;; those `to` says: on ARM x19 to x30 and d8 to d15; on x86-64 rbp, rbx, r12 to r15, and where to return to.
+;;; ENTRY is which of the KEPT words there says where to go on.
+(defn define-switch [(name Code) (kept Code) (entry Code)] (-> Code)
+  (match (target-arch)
+    (Aarch64 []
+      `(do
+(const ~kept 20)
+(const ~entry 11)
+(defn ~name :cc (cc/NativeCc::C) [(from (ptr i8)) (to (ptr i8))] (-> void)
+  (p/machine-code (Aarch64)
+    0xff 0x83 0x02 0xd1 0xf3 0x53 0x00 0xa9 0xf5 0x5b 0x01 0xa9 0xf7 0x63 0x02 0xa9
+    0xf9 0x6b 0x03 0xa9 0xfb 0x73 0x04 0xa9 0xfd 0x7b 0x05 0xa9 0xe8 0x27 0x06 0x6d
+    0xea 0x2f 0x07 0x6d 0xec 0x37 0x08 0x6d 0xee 0x3f 0x09 0x6d 0xe9 0x03 0x00 0x91
+    0x09 0x00 0x00 0xf9 0x29 0x00 0x40 0xf9 0x3f 0x01 0x00 0x91 0xf3 0x53 0x40 0xa9
+    0xf5 0x5b 0x41 0xa9 0xf7 0x63 0x42 0xa9 0xf9 0x6b 0x43 0xa9 0xfb 0x73 0x44 0xa9
+    0xfd 0x7b 0x45 0xa9 0xe8 0x27 0x46 0x6d 0xea 0x2f 0x47 0x6d 0xec 0x37 0x48 0x6d
+    0xee 0x3f 0x49 0x6d 0xff 0x83 0x02 0x91 0xc0 0x03 0x5f 0xd6))))
+    (X86_64 []
+      `(do
+(const ~kept 7)
+(const ~entry 6)
+(defn ~name :cc (cc/NativeCc::C) [(from (ptr i8)) (to (ptr i8))] (-> void)
+  (p/machine-code (X86_64)
+    0x55 0x53 0x41 0x54 0x41 0x55 0x41 0x56 0x41 0x57 0x48 0x89 0x27 0x48 0x8b 0x26
+    0x41 0x5f 0x41 0x5e 0x41 0x5d 0x41 0x5c 0x5b 0x5d 0xc3))))
+    (_ (p/error "fibers run on AArch64 and x86-64"))))
+(define-switch switch-registers! KEPT ENTRY)
 (extern mmap :cc (cc/NativeCc::C) [(ptr i8) i64 i32 i32 i32 i64] (-> (ptr i8)))
 (extern mprotect :cc (cc/NativeCc::C) [(ptr i8) i64 i32] (-> i32))
 (extern munmap :cc (cc/NativeCc::C) [(ptr i8) i64] (-> i32))
@@ -36,7 +59,9 @@
 (const CONTEXT 8)
 ;;; Of a stack, which takes no memory till it is used; below it is a page that nothing may touch.
 (const STACK 134217728)
-(const PAGE 4096)
+(const PAGE 16384)          ; the largest any of these machines has
+;;; MAP_PRIVATE, MAP_ANONYMOUS and MAP_NORESERVE.
+(const RESERVED (os/os-pick 0x4022 0x1042 0))
 
 (const NEW 0)
 (const WAITING 1)       ; it gave a value, and is to be sent one
@@ -54,8 +79,7 @@
 (defstruct Fiber [(state i64) (attempt bool) (script bool) (placed bool) (place Place) (sender (ptr Fiber)) (inner (ptr Fiber)) (value i64) (marked bool)])
 ;;; `main`: what ran before any fiber did.
 (defstruct Fibers [(started bool) (main (ptr Fiber)) (now (ptr Fiber)) (all (ArrayList (ptr Fiber))) (places (ArrayList Place))
-                   (begins (fnptr (cc/NativeCc::C) [i64] i64)) (script (fnptr (cc/NativeCc::C) [i64] i64))
-                   (switch (fnptr (cc/NativeCc::C) [(ptr i8) (ptr i8)] void))])
+                   (begins (fnptr (cc/NativeCc::C) [i64] i64)) (script (fnptr (cc/NativeCc::C) [i64] i64))])
 (def the-fibers (var-static Fibers (zeroed Fibers)))
 (defn fibers [] (-> (ptr Fibers)) (field the-fibers cell))
 (defn no-fiber [] (-> (ptr Fiber)) (p/cast (ptr Fiber) 0))
@@ -71,7 +95,6 @@
     (set! (.places f) (ArrayList::new [Place] a))
     (set! (.begins f) begins)
     (set! (.script f) script)
-    (set! (.switch f) (switch-code))
     (set! (.main f) (box! a Fiber (zeroed Fiber)))
     (let [m (.main f)]
       (set! (.state m) RUNNING)
@@ -80,15 +103,6 @@
       (set! (.now f) m))
     (set! (.started f) true)
     (fail/catching! (fnptr-of caught))))
-
-;;; SWITCH, where it can be run.
-(defn switch-code [] (-> (fnptr (cc/NativeCc::C) [(ptr i8) (ptr i8)] void))
-  (let [at (mmap (p/cast (ptr i8) 0) PAGE (: 3 i32) (: 0x22 i32) (: -1 i32) 0) (mut i) 0]
-    (when (= (p/cast i64 at) -1) (panic "there is no memory left for code"))
-    (for [b SWITCH] (store! (p/index (p/cast (ptr u8) at) i) (cast u8 b)) (set! i (+ i 1)))
-    ; PROT_READ and PROT_EXEC.
-    (when (!= (mprotect at PAGE (: 5 i32)) (: 0 i32)) (panic "code cannot be made runnable"))
-    (p/cast (fnptr (cc/NativeCc::C) [(ptr i8) (ptr i8)] void) at)))
 
 (defn own [] (-> Own)
   (let [h (heap/heap)] (Own :frames (frames/own) :words (interpret/own) :program (program/own) :made (.made h) :count (.count h) :room (.room h) :holds (.holds h))))
@@ -103,12 +117,12 @@
     (set! (.holds h) (.holds o))))
 
 ;;; ---- places ------------------------------------------------------------------------------------------
-;;; PROT_READ and PROT_WRITE; MAP_PRIVATE, MAP_ANONYMOUS and MAP_NORESERVE.
+;;; PROT_READ and PROT_WRITE.
 (defn place! [] (-> Place)
   (let [f (fibers) n (len (.places f))]
     (if (> n 0)
         (let [x (get (.places f) (- n 1))] (pop! (field f places)) x)
-        (let [stack (mmap (p/cast (ptr i8) 0) STACK (: 3 i32) (: 0x4022 i32) (: -1 i32) 0)]
+        (let [stack (mmap (p/cast (ptr i8) 0) STACK (: 3 i32) (cast i32 RESERVED) (: -1 i32) 0)]
           (when (= (p/cast i64 stack) -1) (panic "there is no memory left for the stack of a fiber"))
           (when (!= (mprotect stack PAGE (: 0 i32)) (: 0 i32)) (panic "the end of a fiber's stack cannot be marked"))
           (Place :context (heap/memory! CONTEXT) :stack stack
@@ -142,7 +156,7 @@
     (set! (.own (field from place)) (own))
     (set! (.now s) to)
     (own! (.own (.place to)))
-    (let [go (.switch s)] (go (.context (.place from)) (.context (.place to))))))
+    (switch-registers! (.context (.place from)) (.context (.place to)))))
 ;;; Where each begins. What it runs in is let go by whoever goes on after it.
 (defn begin :cc (cc/NativeCc::C) [] (-> void)
   (let [s (fibers) f (.now s) begins (if (.script f) (.script s) (.begins s)) r (begins (.value f))]
@@ -163,11 +177,10 @@
         (set! (.placed f) true)
         ; As if it had switched away just before `begin`: nothing in its registers, and a stack that is
         ; aligned as where a function begins, with no one to return to.
-        (let [top (p/cast (ptr i64) (p/index (.stack x) (- STACK 16)))]
-          (store! (p/index top 1) 0)
-          (store! top (p/cast i64 (p/cast (ptr i8) (fnptr-of begin))))
-          (for [i (range 1 (+ KEPT 1))] (store! (p/index top (- 0 i)) 0))
-          (store! (p/cast (ptr i64) c) (p/cast i64 (p/index top (- 0 KEPT)))))))
+        (let [low (p/cast (ptr i64) (p/index (.stack x) (- STACK (+ 16 (* 8 (+ KEPT (& KEPT 1)))))))]
+          (for [i (range 0 (+ KEPT 1))] (store! (p/index low i) 0))
+          (store! (p/index low ENTRY) (p/cast i64 (p/cast (ptr i8) (fnptr-of begin))))
+          (store! (p/cast (ptr i64) c) (p/cast i64 low)))))
     (set! (.sender f) now)
     (set! (.state f) RUNNING)
     (let [whole (whole-of now)]

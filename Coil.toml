@@ -6,7 +6,7 @@ name = "stogir-runtime"
 source-roots = ["lang", "engine", "tools", "tests"]
 
 [dependencies]
-native-backend = { path = "../coil-stogir-declarative/.worktrees/stogir-runtime" }
+native-backend = { path = "../../../coil-stogir-declarative/.worktrees/stogir-runtime" }
 
 [readers]
 ".language" = "stogir-runtime.lang.reader/reader"
