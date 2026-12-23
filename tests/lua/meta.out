@@ -1,0 +1,27 @@
+(4,6)	(-2,-2)	(2,4)	(2,4)	div	mod	pow	(-1,-2)
+false	true	true	true	true	false	false
+(1,2)&(3,4)	(1,2)&s	1&(1,2)
+(1,2)
+false
+false	tests/lua/meta.lua:9: attempt to compare table with number
+false	tests/lua/meta.lua:9: attempt to compare two table values
+false	tests/lua/meta.lua:9: attempt to compare number with string
+true
+true	true	true
+false	false	nil
+false	m
+true
+false	7
+false	tests/lua/meta.lua:12: one
+false	two
+true	false	x
+2
+false	tests/lua/meta.lua:13: assertion failed!
+false	tests/lua/meta.lua:13: said
+1	2	3
+true	1	2
+false	handled
+false	true
+nil	true	nil	nil	100	nil	nil	255	nil
+string	true	true	true
+status 0

@@ -1,0 +1,17 @@
+print("a\tb\\\"\'\65\066\0679", 'x"y', [[long
+text]], [==[
+a]]b]==], #"\0a\0")
+print(("hello"):sub(2, 3), ("hello"):sub(-3), ("hello"):sub(2), ("hello"):sub(0), ("hello"):sub(10), ("hello"):sub(-100, 2), ("hello"):sub(3, 2), ("hello"):sub(2, -2))
+print(("abc"):byte(), ("abc"):byte(2, 3), ("abc"):byte(10), string.char(72, 105), string.char(), ("aBc"):upper(), ("aBc"):lower(), ("abc"):reverse(), ("ab"):rep(0), ("ab"):rep(3))
+print(string.find("abc", "b"), string.find("abc", "z"), string.find("a.c", ".", 1, true), string.find("a.c", "%."), string.find("abc", "", 10), string.find("abc", ""), string.find("abcabc", "b", 3), string.find("abc", "b", -1))
+print(string.match("2024-05-06", "(%d+)-(%d+)-(%d+)")) print(string.match("  trim  ", "^%s*(.-)%s*$") .. "|") print(string.match("abc", "()b()")) print(string.match("hello", ".-l"), string.match("hello", ".*l"), string.match("x", "y?x"))
+print(string.gsub("hello world", "o", "0")) print(string.gsub("hello", "", "-")) print(string.gsub("abc", "%w", "%0%0")) print(string.gsub("hello world", "(%w+) (%w+)", "%2 %1")) print(string.gsub("aaa", "a", "b", 2))
+print(string.gsub("$name is $age", "%$(%w+)", {name = "Bob", age = 42})) print(string.gsub("abc", "b", function(c) return nil end)) print(string.gsub("abc", ".", function(c) return c:upper() end)) print(string.gsub("abc", "^a", "x"))
+print(string.gsub("f(a(b)c)d", "%b()", "[]")) print(string.gsub("THE (quick) fox", "%f[%a]%a+", "W")) print(string.match("aXb", "%u"), string.match("a1", "%D"), string.match("[x]", "[%]]"), string.match("a-z", "[a%-]+"), string.match("x^", "[%^x]+"), string.match("abc", "[^a]+"))
+print(string.match("abab", "(ab)%1"), string.match("k = v", "^(%w+)%s*=%s*(%w+)$")) for k, v in string.gmatch("a=1, b=2", "(%w+)=(%w+)") do io.write(k, v, ";") end print()
+print(pcall(function() string.rep({}) end)) print(pcall(string.find, "a", "[a")) print(pcall(string.find, "a", "%")) print(pcall(string.gsub, "a", "(a", "x")) print(pcall(string.gsub, "a", "a", "%2"))
+print(string.format("%5d|%-5d|%05d|%+d|%x|%X|%o|%c|%%", 42, 42, 42, 42, 255, 255, 8, 65)) print(string.format("%.3f|%10.2f|%-10.1f|%e|%g|%g", 3.14159, 2.5, 2.5, 12345.678, 0.0001, 1e20)) print(string.format("%s|%10s|%-10s|%.2s", "a", "b", "c", "defg")) print(string.format("%q", 'a "quoted"\n\\ line'))
+print(pcall(function() string.format("%d", "x") end)) print(pcall(function() string.format("%d") end)) print(string.format("%d", "10"), string.format("%s", 1.5), string.format("%i", 3.9))
+print("10" + 1, "0x10" + 0, 10 .. 20, "3" * "4", -"2", 1 .. "") print("a" < "b", "a" < "B", "abc" < "abd", "" < "a", "Z" < "a", "a" <= "a", "a\0b" < "a\0c") print(#("x"):rep(1000), ("x"):rep(3, "ignored"))
+print(100, 1e3, 1.0, 0.5, 1e15, 1e14, 123456.789, 1/3, 100000000000000, 2^53, 1e-5, -1.5, 5 % 3, -5 % 3, 5 % -3, 5.5 % 2, 2^0.5, 7 / 2)
+local s = "" for i = 1, 300 do s = s .. i end print(#s) local n = 0 for w in s:gmatch("1") do n = n + 1 end print(n) print(tostring(12):len(), ("x"):byte() + 1) print(("a,b,,c"):gsub(",", ";"))

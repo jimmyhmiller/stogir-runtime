@@ -1,0 +1,1 @@
+local n, inside = 1200, 0 for y = 0, n - 1 do for x = 0, n - 1 do local cr, ci, zr, zi, i = 2 * x / n - 1.5, 2 * y / n - 1, 0, 0, 0 while i < 100 and zr * zr + zi * zi < 4 do zr, zi = zr * zr - zi * zi + cr, 2 * zr * zi + ci i = i + 1 end if i == 100 then inside = inside + 1 end end end print(inside)

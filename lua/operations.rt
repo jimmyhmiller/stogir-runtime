@@ -1,0 +1,202 @@
+# What the operators do, and reading and writing what is in a table: at once where no metatable has
+# a say, and else as it says.
+
+# ---- arithmetic -------------------------------------------------------------------------------------
+op Add(a, b)      | a: Number, b: Number => a + b | => arithmetic(name "__add", a, b)
+op Subtract(a, b) | a: Number, b: Number => a - b | => arithmetic(name "__sub", a, b)
+op Multiply(a, b) | a: Number, b: Number => a * b | => arithmetic(name "__mul", a, b)
+op Divide(a, b)   | a: Number, b: Number => a / b | => arithmetic(name "__div", a, b)
+op Modulo(a, b)   | a: Number, b: Number => modulo(a, b) | => arithmetic(name "__mod", a, b)
+op Power(a, b)    | a: Number, b: Number => number_pow(a, b) | => arithmetic(name "__pow", a, b)
+op Negate(a)      | a: Number => -a | => arithmetic(name "__unm", a, a)
+op Not(a)         | => not truth(a)
+
+fn modulo(a: Float, b: Float): Float = a - number_floor(a / b) * b
+# A text that says a number is that number.
+fn arithmetic(event: String, a: Value, b: Value): Value {
+  let x = number_of(a)
+  let y = number_of(b)
+  if x is Number and y is Number {
+    if event == name "__add" { return x + y; }
+    if event == name "__sub" { return x - y; }
+    if event == name "__mul" { return x * y; }
+    if event == name "__div" { return x / y; }
+    if event == name "__mod" { return modulo(x, y); }
+    if event == name "__pow" { return number_pow(x, y); }
+    return -x;
+  }
+  let does = handler_of_two(event, a, b)
+  if does is Nil { error "attempt to perform arithmetic on a {type_name(if x is none { a } else { b })} value" }
+  first(call2(does, a, b))
+}
+fn number_of(v: Value): Value? {
+  if v is Number { return v; }
+  if v is String { return number_in(v.bytes); }
+  none
+}
+
+# ---- metatables ------------------------------------------------------------------------------------------
+fn meta_of(v: Value): Table? {
+  if v is Table { return v.meta; }
+  if v is String { return texts; }
+  none
+}
+# What the metatable of `v` says of `event`, or Nil.
+fn handler(event: String, v: Value): Value {
+  let m = meta_of(v)
+  if m is Table { get(m, event) } else { Nil }
+}
+fn handler_of_two(event: String, a: Value, b: Value): Value {
+  let h = handler(event, a)
+  if h is Nil { handler(event, b) } else { h }
+}
+
+# ---- comparing -----------------------------------------------------------------------------------------------
+op Equal(a, b)
+  | a: Number, b: Number => a == b
+  | a == b => true
+  | a: String, b: String => a.hash == b.hash and a.bytes == b.bytes
+  | a: Table, b: Table => equal_tables(a, b)
+  | => false
+fn equal_tables(a: Table, b: Table): Value {
+  let does = handler(name "__eq", a)
+  if does is Nil { return false; }
+  let other = handler(name "__eq", b)
+  if does != other { return false; }
+  truth(first(call2(does, a, b)))
+}
+op Less(a, b)
+  | a: Number, b: Number => a < b
+  | a: String, b: String => a.bytes < b.bytes
+  | => compared(name "__lt", a, b)
+op AtMost(a, b)
+  | a: Number, b: Number => a <= b
+  | a: String, b: String => a.bytes <= b.bytes
+  | => at_most(a, b)
+fn compared(event: String, a: Value, b: Value): Value {
+  let does = handler(event, a)
+  let other = handler(event, b)
+  if does is Nil or not same_key(does, other) { not_compared(a, b) }
+  truth(first(call2(does, a, b)))
+}
+fn at_most(a: Value, b: Value): Value {
+  let does = handler(name "__le", a)
+  if not (does is Nil) { return compared(name "__le", a, b); }
+  # Without an __le, a <= b is not b < a.
+  let less = compared(name "__lt", b, a)
+  not truth(less)
+}
+fn not_compared(a: Value, b: Value) {
+  let x = type_name(a)
+  let y = type_name(b)
+  if x == y { error "attempt to compare two {x} values" } else { error "attempt to compare {x} with {y}" }
+}
+
+# ---- texts and lengths ------------------------------------------------------------------------------------------
+op Concat(a, b)
+  | a: String, b: String => string_of(a.bytes + b.bytes)
+  | => concat(a, b)
+fn concat(a: Value, b: Value): Value {
+  if (a is String or a is Number) and (b is String or b is Number) { return string_of(said(a) + said(b)); }
+  let does = handler_of_two(name "__concat", a, b)
+  if does is Nil { error "attempt to concatenate a {type_name(if a is String or a is Number { b } else { a })} value" }
+  first(call2(does, a, b))
+}
+op Length(a)
+  | a: Table  => real(length(a))
+  | a: String => real(a.bytes.length)
+  | error "attempt to get length of a {type_name(a)} value"
+
+# ---- what is in a table ------------------------------------------------------------------------------------------
+# A key that is written in the program is looked for where it is if nothing else is in its place, as
+# is most often so; and then in all the places it may be.
+op GetField(t, const n: String)
+  | t: Table, t.used > 0, at = n.hash & (t.keys.room - 1), t.keys[at] == n, v = t.values[at], not (v is Nil) => v
+  | => index(t, n)
+op GetIndex(t, k)
+  | t: Table, k: Number, i = whole(k), real(i) == k, i > 0, i <= t.count, v = t.items[i - 1], not (v is Nil) => v
+  | t: Table, k: String, t.used > 0, at = k.hash & (t.keys.room - 1), t.keys[at] == k, v = t.values[at], not (v is Nil) => v
+  | => index(t, k)
+op SetField(t, const n: String, v)
+  | t: Table, t.used > 0, at = n.hash & (t.keys.room - 1), t.keys[at] == n, was = t.values[at], not (was is Nil) => { t.values[at] = v; v }
+  | => { set_index(t, n, v); v }
+op SetIndex(t, k, v)
+  | t: Table, k: Number, not (v is Nil), i = whole(k), real(i) == k, i > 0, i <= t.count, was = t.items[i - 1], not (was is Nil) => { t.items[i - 1] = v; v }
+  | t: Table, t.meta is none, k: Number, not (v is Nil), t.used == 0, i = whole(k), real(i) == k, i == t.count + 1, i <= t.items.room
+      => { t.items[i - 1] = v; t.count = i; v }
+  | t: Table, k: String, t.used > 0, at = k.hash & (t.keys.room - 1), t.keys[at] == k, was = t.values[at], not (was is Nil) => { t.values[at] = v; v }
+  | => { set_index(t, k, v); v }
+
+fn index(o: Value, k: Value): Value {
+  let at = o
+  for i in 0 .. 100 {
+    let does = Nil
+    if at is Table {
+      let v = get(at, k)
+      if not (v is Nil) { return v; }
+      let m = at.meta
+      if m is none { return Nil; }
+      does = get(m, name "__index")
+      if does is Nil { return Nil; }
+    } else {
+      does = handler(name "__index", at)
+      if does is Nil { not_indexed(at) }
+    }
+    if callable(does) { return first(call2(does, at, k)); }
+    at = does
+  }
+  error "loop in gettable"
+}
+fn set_index(o: Value, k: Value, v: Value) {
+  let at = o
+  for i in 0 .. 100 {
+    let does = Nil
+    if at is Table {
+      let m = at.meta
+      if m is none { put_checked(at, k, v); return; }
+      if not (get(at, k) is Nil) { put_checked(at, k, v); return; }
+      does = get(m, name "__newindex")
+      if does is Nil { put_checked(at, k, v); return; }
+    } else {
+      does = handler(name "__newindex", at)
+      if does is Nil { not_indexed(at) }
+    }
+    if callable(does) { call3(does, at, k, v); return; }
+    at = does
+  }
+  error "loop in settable"
+}
+fn put_checked(t: Table, k: Value, v: Value) {
+  if k is Nil { error "table index is nil" }
+  if k is Number { if k != k { error "table index is NaN" } }
+  put(t, k, v)
+}
+fn not_indexed(at: Value) {
+  error "attempt to index a {type_name(at)} value"
+}
+
+# ---- variables of the whole program -------------------------------------------------------------------------------
+op GetGlobal(const n: String)
+  | globals.used > 0, at = n.hash & (globals.keys.room - 1), globals.keys[at] == n, v = globals.values[at], not (v is Nil) => v
+  | => index(globals, n)
+op SetGlobal(const n: String, v)
+  | globals.used > 0, at = n.hash & (globals.keys.room - 1), globals.keys[at] == n, was = globals.values[at], not (was is Nil) => { globals.values[at] = v; v }
+  | => { set_index(globals, n, v); v }
+
+# ---- making tables ---------------------------------------------------------------------------------------------------
+op Table(const items: Int, const others: Int) | => table_with(items, others)
+op Item(t, v)     | t: Table, not (v is Nil), t.used == 0, t.count < t.items.room => { t.items[t.count] = v; t.count = t.count + 1; v }
+                  | t: Table => { add_item(t, v); v }
+                  | error "only a table is made (this is a mistake of the compiler)"
+# The items a table is made of may end in Nil, or have it between them.
+op Items(t, v)    | t: Table => { add_items(t, v); v }
+                  | error "only a table is made (this is a mistake of the compiler)"
+op Made(t)        | t: Table, t.count > 0, v = t.items[t.count - 1], not (v is Nil) => t
+                  | t: Table => { trim(t); t }
+                  | error "only a table is made (this is a mistake of the compiler)"
+op Pair(t, k, v)  | t: Table => { put_checked(t, k, v); v }
+                  | error "only a table is made (this is a mistake of the compiler)"
+fn add_items(t: Table, v: Value) {
+  if v is Values { for i in 0 .. v.items.room { add_item(t, v.items[i]) } } else { add_item(t, v) }
+}
+fn trim(t: Table) { if t.count > 0 { put_item(t, t.count, t.items[t.count - 1]) } }

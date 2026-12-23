@@ -1,0 +1,163 @@
+# Texts: what is written for one in a program, and the functions of `string` but those that look for
+# patterns (patterns.rt) and `format` (format.rt).
+
+# From byte `from` up to `to`, which is no part of it.
+fn cut(t: Bytes, from: Int, to: Int): Bytes {
+  if from >= to { return ""; }
+  let out = bytes_new(to - from)
+  bytes_copy(out, 0, t, from, to - from)
+  out
+}
+fn find_byte(t: Bytes, byte: Int, from: Int): Int {
+  let i = from
+  while i < t.length { if t[i] == byte { return i; } i = i + 1 }
+  0 - 1
+}
+# A text that grows as it is written.
+object Text { var bytes: Bytes, var count: Int }
+fn room_for(t: Text, more: Int) {
+  if t.count + more > t.bytes.length {
+    let to = bytes_new((t.count + more) * 2)
+    bytes_copy(to, 0, t.bytes, 0, t.count)
+    t.bytes = to
+  }
+}
+fn write(t: Text, b: Bytes) { room_for(t, b.length); bytes_copy(t.bytes, t.count, b, 0, b.length); t.count = t.count + b.length }
+fn write_byte(t: Text, b: Int) { room_for(t, 1); bytes_put(t.bytes, t.count, b); t.count = t.count + 1 }
+fn written(t: Text): String = string_of(cut(t.bytes, 0, t.count))
+
+fn digit_of(b: Int): Int {
+  if b >= 48 and b <= 57 { return b - 48; }
+  if b >= 97 and b <= 122 { return b - 87; }
+  if b >= 65 and b <= 90 { return b - 55; }
+  99
+}
+fn is_space(b: Int): Truth = b == 32 or (b >= 9 and b <= 13)
+
+# ---- as they are written in a program ----------------------------------------------------------------
+fn text_written(t: Bytes): String {
+  let out = new Text { bytes: bytes_new(t.length + 1), count: 0 }
+  let i = 0
+  while i < t.length {
+    let b = t[i]
+    i = i + 1
+    if b != 92 { write_byte(out, b) } else {
+      let e = t[i]
+      i = i + 1
+      if e >= 48 and e <= 57 {
+        # Up to three digits: a byte by its number.
+        let n = e - 48
+        let k = 1
+        while k < 3 and i < t.length and digit_of(t[if i < t.length { i } else { 0 }]) < 10 { n = n * 10 + digit_of(t[i]); i = i + 1; k = k + 1 }
+        if n > 255 { error "escape sequence too large near '\\{n}'" }
+        write_byte(out, n)
+      } else { write_byte(out, escaped(e)) }
+    }
+  }
+  name(cut(out.bytes, 0, out.count))
+}
+fn escaped(e: Int): Int {
+  if e == 97 { return 7; }
+  if e == 98 { return 8; }
+  if e == 102 { return 12; }
+  if e == 110 { return 10; }
+  if e == 114 { return 13; }
+  if e == 116 { return 9; }
+  if e == 118 { return 11; }
+  e
+}
+# Between long brackets: all that is written there, but a line's end that comes first.
+fn long_text(t: Bytes): String {
+  let open = find_byte(t, 91, 1) + 1
+  let from = if t[open] == 10 { open + 1 } else { open }
+  name(cut(t, from, t.length - open))
+}
+fn hexadecimal(t: Bytes): Value { let v = number_in_base(cut(t, 2, t.length), 16); v }
+
+# The number all of a text says, with space around it; or none.
+fn number_in(t: Bytes): Value? {
+  let from = 0
+  let to = t.length
+  while from < to and is_space(t[if from < to { from } else { 0 }]) { from = from + 1 }
+  while to > from and is_space(t[to - 1]) { to = to - 1 }
+  if from == to { return none; }
+  # Only digits and what goes with them: C reads also names of numbers (inf, nan).
+  let i = from
+  while i < to {
+    let b = t[i]
+    let hex = to - from > 2 and (t[from + 1] == 120 or t[from + 1] == 88 or t[from + 2] == 120 or t[from + 2] == 88)
+    if not (digit_of(b) < 10 or b == 43 or b == 45 or b == 46 or b == 69 or b == 101 or (hex and (digit_of(b) < 16 or b == 120 or b == 88))) { return none; }
+    i = i + 1
+  }
+  number_said(cut(t, from, to))
+}
+fn number_in_base(t: Bytes, base: Int): Value {
+  let i = 0
+  let to = t.length
+  while i < to and is_space(t[i]) { i = i + 1 }
+  while to > i and is_space(t[to - 1]) { to = to - 1 }
+  if i == to { return Nil; }
+  let n = 0.0
+  while i < to {
+    let d = digit_of(t[i])
+    if d >= base { return Nil; }
+    n = n * real(base) + real(d)
+    i = i + 1
+  }
+  n
+}
+
+# ---- string.… -----------------------------------------------------------------------------------------------
+# A place as programs say it, from the end where it is less than 0.
+fn from_end(i: Int, length: Int): Int = if i < 0 { if length + i + 1 < 0 { 0 } else { length + i + 1 } } else { i }
+
+native string.len(s) = real(text_given(s, 1, "len").length)
+native string.sub(s, i, j) {
+  let t = text_given(s, 1, "sub")
+  let from = from_end(whole_given(i, 2, "sub"), t.length)
+  let to = from_end(whole_or(j, 0 - 1, 3, "sub"), t.length)
+  if from < 1 { from = 1 }
+  if to > t.length { to = t.length }
+  string_of(cut(t, from - 1, to))
+}
+native string.upper(s) = with_case(text_given(s, 1, "upper"), 97, 0 - 32)
+native string.lower(s) = with_case(text_given(s, 1, "lower"), 65, 32)
+fn with_case(t: Bytes, first: Int, by: Int): String {
+  let out = bytes_new(t.length)
+  for i in 0 .. t.length { let b = t[i]; bytes_put(out, i, if b >= first and b < first + 26 { b + by } else { b }) }
+  string_of(out)
+}
+native string.rep(s, n) {
+  let t = text_given(s, 1, "rep")
+  let times = whole_given(n, 2, "rep")
+  if times <= 0 { return string_of(""); }
+  let out = bytes_new(t.length * times)
+  for i in 0 .. times { bytes_copy(out, i * t.length, t, 0, t.length) }
+  string_of(out)
+}
+native string.reverse(s) {
+  let t = text_given(s, 1, "reverse")
+  let out = bytes_new(t.length)
+  for i in 0 .. t.length { bytes_put(out, t.length - 1 - i, t[i]) }
+  string_of(out)
+}
+native string.byte(s, i, j) {
+  let t = text_given(s, 1, "byte")
+  let from = from_end(whole_or(i, 1, 2, "byte"), t.length)
+  let to = from_end(whole_or(j, from, 3, "byte"), t.length)
+  if from < 1 { from = 1 }
+  if to > t.length { to = t.length }
+  if from > to { return nothing; }
+  let v = new Values { items: array [Value; to - from + 1] }
+  for k in from .. to + 1 { v.items[k - from] = real(t[k - 1]) }
+  one_or_many(v)
+}
+native string.char(args...) {
+  let out = bytes_new(args.count)
+  for i in 0 .. args.count {
+    let b = whole_given(args[i], i + 1, "char")
+    if b < 0 or b > 255 { error bad_argument(i + 1, "char", "invalid value") }
+    bytes_put(out, i, b)
+  }
+  string_of(out)
+}

@@ -1,0 +1,53 @@
+# string.format: each %… of the text, with what comes next of what it is given.
+native string.format(f, args...) {
+  let t = text_given(f, 1, "format")
+  let out = new Text { bytes: bytes_new(t.length + 32), count: 0 }
+  let i = 0
+  let n = 0
+  while i < t.length {
+    let b = t[i]
+    if b != 37 { write_byte(out, b); i = i + 1 } else {
+      # Its flags, width and precision, as far as the letter that says what it is.
+      let from = i
+      i = i + 1
+      while i < t.length and find_byte("-+ #0123456789.", t[if i < t.length { i } else { 0 }], 0) >= 0 { i = i + 1 }
+      if i - from > 12 { error "invalid format (width or precision too long)" }
+      if i >= t.length { error "invalid option '%' to 'format'" }
+      let how = t[i]
+      let flags = cut(t, from, i)
+      i = i + 1
+      if how == 37 { write_byte(out, 37) } else {
+        if n >= args.count { error bad_argument(n + 2, "format", "no value") }
+        let v = args[n]
+        n = n + 1
+        if how == 113 { write_quoted(out, text_given(v, n + 1, "format")) }
+        else if how == 115 {
+          let s = text_given(v, n + 1, "format")
+          if flags == "%" { write(out, s) } else { write(out, written_text(flags + "s", s)) }
+        }
+        else if how == 100 or how == 105 { write(out, written_whole(flags + "lld", whole_given(v, n + 1, "format"))) }
+        else if how == 99 {
+          let one = bytes_new(1)
+          bytes_put(one, 0, whole_given(v, n + 1, "format"))
+          write(out, if flags == "%" { one } else { written_text(flags + "s", one) })
+        }
+        else if how == 117 or how == 111 or how == 120 or how == 88 { write(out, written_whole("{flags}ll{letter(how)}", whole_given(v, n + 1, "format"))) }
+        else if how == 101 or how == 69 or how == 102 or how == 103 or how == 71 { write(out, written_number("{flags}{letter(how)}", number_given(v, n + 1, "format"))) }
+        else { error "invalid option '%{letter(how)}' to 'format'" }
+      }
+    }
+  }
+  written(out)
+}
+fn letter(b: Int): Bytes { let t = bytes_new(1); bytes_put(t, 0, b); t }
+fn write_quoted(out: Text, t: Bytes) {
+  write_byte(out, 34)
+  for i in 0 .. t.length {
+    let b = t[i]
+    if b == 34 or b == 92 or b == 10 { write_byte(out, 92); write_byte(out, b) }
+    else if b == 13 { write(out, "\\r") }
+    else if b == 0 { write(out, "\\000") }
+    else { write_byte(out, b) }
+  }
+  write_byte(out, 34)
+}

@@ -1,0 +1,146 @@
+# Tables: what is where in one, and how it grows. What its metatable says is no part of this
+# (operations.rt).
+
+fn new_table(): Table = new Table { meta: none, items: array [Value; 0], count: 0, keys: array [Value?; 0], values: array [Value; 0], used: 0 }
+fn table_with(items: Int, others: Int): Table {
+  let room = 0
+  if others > 0 { room = 4; while room * 3 < others * 4 { room = room * 2 } }
+  new Table { meta: none, items: array [Value; items], count: 0, keys: array [Value?; room], values: array [Value; room], used: 0 }
+}
+
+fn hash_of(k: Value): Int {
+  if k is String { return k.hash; }
+  let w = value_word(k)
+  if k is Number { if k == 0.0 { w = 0 } }
+  let h = w ^ (w >> 32)
+  let i = (h ^ (h >> 15)) * 73244475;
+  (i ^ (i >> 16)) & 4294967295
+}
+# Whether two keys are one: numbers by what they are, texts by what they say.
+fn same_key(a: Value, b: Value): Truth {
+  if a == b { return true; }
+  if a is String and b is String { a.hash == b.hash and a.bytes == b.bytes } else { false }
+}
+# Where key `k` is among those that are found by their keys, or where it would be. There is always a
+# place without a key, if there are any places.
+fn place_of(t: Table, k: Value): Int {
+  let mask = t.keys.room - 1
+  let at = hash_of(k) & mask
+  while true {
+    let there = t.keys[at]
+    if there is none { return at; }
+    if same_key(there, k) { return at; }
+    at = (at + 1) & mask
+  }
+  0
+}
+# Which of 1, 2, … a key is, or 0.
+fn item_of(k: Value): Int {
+  if k is Number { let i = whole(k); if real(i) == k and i > 0 { return i; } }
+  0
+}
+
+# What is there, or Nil, whatever the metatable says.
+fn get(t: Table, k: Value): Value {
+  let i = item_of(k)
+  if i > 0 and i <= t.count { return t.items[i - 1]; }
+  if t.used == 0 { return Nil; }
+  let at = place_of(t, k)
+  if t.keys[at] is none { Nil } else { t.values[at] }
+}
+fn put(t: Table, k: Value, v: Value) {
+  let i = item_of(k)
+  if i > 0 {
+    if i <= t.count { put_item(t, i, v); return; }
+    if i == t.count + 1 and not (v is Nil) { put_after(t, v); return; }
+  }
+  if t.used > 0 {
+    let at = place_of(t, k)
+    if t.keys[at] is Value { t.values[at] = v; return; }
+  }
+  if v is Nil { return; }
+  if (t.used + 1) * 4 > t.keys.room * 3 { widen(t) }
+  let to = place_of(t, k)
+  t.keys[to] = k
+  t.values[to] = v
+  t.used = t.used + 1
+}
+# The last of the items is never Nil.
+fn put_item(t: Table, i: Int, v: Value) {
+  t.items[i - 1] = v
+  if v is Nil {
+    let n = t.count
+    while n > 0 and t.items[if n > 0 { n - 1 } else { 0 }] is Nil { n = n - 1 }
+    t.count = n
+  }
+}
+# One more item; and the next ones, where they were among the others till now.
+fn put_after(t: Table, v: Value) {
+  if t.used > 0 { forget(t, real(t.count + 1)) }
+  add_item(t, v)
+  let going = t.used > 0
+  while going {
+    let at = place_of(t, real(t.count + 1))
+    let next = Nil
+    if t.keys[at] is Value { next = t.values[at] }
+    if next is Nil { going = false } else { t.values[at] = Nil; add_item(t, next) }
+  }
+}
+fn forget(t: Table, k: Value) { let at = place_of(t, k); if t.keys[at] is Value { t.values[at] = Nil } }
+fn add_item(t: Table, v: Value) {
+  if t.count == t.items.room { t.items = grown(t.items, t.count * 2 + 4) }
+  t.items[t.count] = v
+  t.count = t.count + 1
+}
+# Room for more keys: those whose value was taken away are left behind.
+fn widen(t: Table) {
+  let keys = t.keys
+  let values = t.values
+  let live = 1
+  for i in 0 .. keys.room { if keys[i] is Value { if not (values[i] is Nil) { live = live + 1 } } }
+  let room = 4
+  while room < live * 2 { room = room * 2 }
+  t.keys = array [Value?; room]
+  t.values = array [Value; room]
+  t.used = 0
+  for i in 0 .. keys.room {
+    let k = keys[i]
+    if k is Value {
+      if not (values[i] is Nil) { let to = place_of(t, k); t.keys[to] = k; t.values[to] = values[i]; t.used = t.used + 1 }
+    }
+  }
+}
+# An n such that there is one at n and none at n + 1.
+fn length(t: Table): Int {
+  let n = t.count
+  if t.used == 0 { return n; }
+  while not (get(t, real(n + 1)) is Nil) { n = n + 1 }
+  n
+}
+
+# The key after `k` (the first, after Nil) and its value; or Nil. Taking away what is there changes
+# nothing in where the others are.
+fn after(t: Table, k: Value): Value {
+  # Where to go on: among the items, and among the others.
+  let item = 0
+  let at = 0
+  if not (k is Nil) {
+    let i = item_of(k)
+    let there = 0 - 1
+    if i == 0 or i > t.count { if t.used > 0 { there = place_of(t, k); if t.keys[there] is none { there = 0 - 1 } } }
+    if there >= 0 { item = t.count; at = there + 1 } else {
+      # One that was an item till it was taken away, with all after it.
+      if i > 0 and i <= t.items.room { item = i } else { error "invalid key to 'next'" }
+    }
+  }
+  while item < t.count {
+    if not (t.items[item] is Nil) { return two(real(item + 1), t.items[item]); }
+    item = item + 1
+  }
+  while at < t.keys.room {
+    if not (t.keys[at] is none) { if not (t.values[at] is Nil) { return two(t.keys[at], t.values[at]); } }
+    at = at + 1
+  }
+  Nil
+}
+fn two(a: Value, b: Value): Values { let v = new Values { items: array [Value; 2] }; v.items[0] = a; v.items[1] = b; v }

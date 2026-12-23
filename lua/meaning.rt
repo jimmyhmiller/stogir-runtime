@@ -1,0 +1,182 @@
+# What each node of the grammar means. A child that is named is evaluated there, as one value; what
+# may be many is `many(…)`, which gives one value or a Values (calls.rt).
+# `(f())` is one value: it is no part of its parentheses.
+through or, and, binary, concat, power, chain
+# What may be any number of values.
+shape Multiple = chain(_, _..., args(_...)) | chain(_, _..., method(_...)) | rest(_)
+shape Varying  = body(params(_..., variable(_)), _)
+
+eval program(all...) = {
+  if within script { natives n v { DefineNative(name n, v) }; DefineRest() }
+  scope { declare "..." = Given(parameter); all...; return Pack() }
+}
+eval block(all...) = scope { all... }
+
+# ---- many values -----------------------------------------------------------------------------------
+eval many(chain(first, most..., last)) = called(first, most..., last)
+eval many(rest(k))                     = more(k)
+eval more(k) = { refuse "cannot use '...' outside a vararg function" at k unless own "..."; variable "..." else nil }
+# What is before the last part of a chain is called with what is in that.
+eval called(first, most..., args(all..., last: Multiple))      = CallMany(chain(first, most...), all..., many(last))
+eval called(first, most..., args(all...))                      = Call(chain(first, most...), all...)
+eval called(first, most..., method(n, args(all..., last: Multiple))) = InvokeMany(chain(first, most...), name n, all..., many(last))
+eval called(first, most..., method(n, args(all...)))           = Invoke(chain(first, most...), name n, all...)
+eval every(all..., last: Multiple) = Gather(all..., many(last))
+eval every(all...)                 = Pack(all...)
+
+# ---- variables -----------------------------------------------------------------------------------------
+eval name(n) = variable n else GetGlobal(name n)
+# All the values are there before the first variable is.
+eval local(names(ns...), values()) = { for n in ns { declare n = nil } }
+eval local(names(n), values(v))    = { let x = v; declare n = x }
+eval local(names(ns...), values(vs..., last: Multiple)) = {
+  let xs... = vs...
+  let more = many(last)
+  for n in ns, x in xs else Pick(more, past) { declare n = x }
+}
+eval local(names(ns...), values(vs...)) = {
+  let xs... = vs...
+  for n in ns, x in xs else nil { declare n = x }
+}
+eval localfunction(n, f) = declare n then make(n, f)
+
+eval assign(targets(call: Multiple))         = many(call)
+eval assign(targets(first, _...))            = refuse "syntax error" at first
+eval assign(targets(t), equals(_), values(v)) = put(t, v)
+eval assign(targets(ts...), equals(_), values(vs..., last: Multiple)) = {
+  let os... = object(ts)...
+  let ks... = key(ts)...
+  let xs... = vs...
+  let more = many(last)
+  for t in ts, o in os else nil, k in ks else nil, x in xs else Pick(more, past) { store(t) }
+}
+eval assign(targets(ts...), equals(_), values(vs...)) = {
+  let os... = object(ts)...
+  let ks... = key(ts)...
+  let xs... = vs...
+  for t in ts, o in os else nil, k in ks else nil, x in xs else nil { store(t) }
+}
+eval put(name(n), v)                      = variable n = v else SetGlobal(name n, v)
+eval put(chain(first, most..., get(n)), v)   = SetField(chain(first, most...), name n, v)
+eval put(chain(first, most..., index(k)), v) = SetIndex(chain(first, most...), k, v)
+eval put(t, _)                            = refuse "syntax error" at t
+# The parts of what is assigned to are there before any value is.
+eval object(chain(first, most..., get(_)))   = chain(first, most...)
+eval object(chain(first, most..., index(_))) = chain(first, most...)
+eval object(_)                            = nil
+eval key(chain(_, _..., index(k)))        = k
+eval key(_)                               = nil
+eval store(name(n))                       = variable n = x else SetGlobal(name n, x)
+eval store(chain(_, _..., get(n)))        = SetField(o, name n, x)
+eval store(chain(_, _..., index(_)))      = SetIndex(o, k, x)
+eval store(t)                             = refuse "syntax error" at t
+
+# ---- control ----------------------------------------------------------------------------------------------
+eval do(body)                 = body
+eval if(test, yes)            = { if truth(test) { yes } }
+eval if(test, yes, no)        = { if truth(test) { yes } else { no } }
+eval while(test, body)        = loop { break unless truth(test); body }
+eval repeat(block(all...), test) = loop { scope { all...; break if truth(test) } }
+eval break(k)                 = { refuse "no loop to break" at k unless looping; if looping { break } }
+eval fornumber(n, from, to, body) = scope {
+  let start = ForNumber(from, name "initial value")
+  let end = ForNumber(to, name "limit")
+  declare "(at)" = start
+  loop {
+    break unless truth(AtMost(variable "(at)", end))
+    scope { declare n = variable "(at)"; body }
+    variable "(at)" = Add(variable "(at)", constant 1)
+  }
+}
+eval fornumber(n, from, to, by, body) = scope {
+  let start = ForNumber(from, name "initial value")
+  let end = ForNumber(to, name "limit")
+  let step = ForNumber(by, name "step")
+  declare "(at)" = start
+  loop {
+    break unless truth(Goes(variable "(at)", end, step))
+    scope { declare n = variable "(at)"; body }
+    variable "(at)" = Add(variable "(at)", step)
+  }
+}
+eval forin(names(ns...), values(vs...), body) = scope {
+  let all = every(vs...)
+  let next = Pick(all, 0)
+  let state = Pick(all, 1)
+  declare "(last)" = Pick(all, 2)
+  loop {
+    let given = Next(next, state, variable "(last)")
+    let one = Pick(given, 0)
+    break unless truth(Is(one))
+    variable "(last)" = one
+    scope { for n in ns { declare n = Pick(given, nth) }; body }
+  }
+}
+eval return(values())               = return Pack()
+eval return(values(only: Multiple)) = return many(only)
+eval return(values(v))              = return v
+eval return(values(vs...))          = return every(vs...)
+
+# ---- operators -------------------------------------------------------------------------------------------------
+eval and(a)          = a
+eval and(a, more...) = { let x = a; if truth(x) { and(more...) } else { x } }
+eval or(a)           = a
+eval or(a, more...)  = { let x = a; if truth(x) { x } else { or(more...) } }
+eval binary(a)       = a
+eval binary(most..., op('+'), b)  = Add(binary(most...), b)
+eval binary(most..., op('-'), b)  = Subtract(binary(most...), b)
+eval binary(most..., op('*'), b)  = Multiply(binary(most...), b)
+eval binary(most..., op('/'), b)  = Divide(binary(most...), b)
+eval binary(most..., op('%'), b)  = Modulo(binary(most...), b)
+eval binary(most..., op('<'), b)  = Less(binary(most...), b)
+eval binary(most..., op('<='), b) = AtMost(binary(most...), b)
+eval binary(most..., op('>'), b)  = { let x = binary(most...); let y = b; Less(y, x) }
+eval binary(most..., op('>='), b) = { let x = binary(most...); let y = b; AtMost(y, x) }
+eval binary(most..., op('=='), b) = Equal(binary(most...), b)
+eval binary(most..., op('~='), b) = Not(Equal(binary(most...), b))
+eval concat(a)       = a
+eval concat(a, b)    = Concat(a, b)
+eval power(a)        = a
+eval power(a, b)     = Power(a, b)
+eval not(a)          = Not(a)
+eval negate(a)       = Negate(a)
+eval length(a)       = Length(a)
+
+# ---- values -----------------------------------------------------------------------------------------------------
+eval number(text)      = constant number(text)
+eval hexadecimal(text) = constant hexadecimal(text)
+eval string(text)      = constant text_written(text)
+eval long(text)        = constant long_text(text)
+eval nil(_)            = nil
+eval true(_)           = true
+eval false(_)          = false
+eval rest(k)           = First(more(k))
+eval paren(e)          = e
+eval lambda(f: Varying) = closure f of "?" as varying
+eval lambda(f)         = closure f of "?" as function
+
+eval table(all..., item(last: Multiple)) = { let made = Table(0, 0); all...; Items(made, many(last)); Made(made) }
+eval table(all...)     = { let made = Table(0, 0); all...; Made(made) }
+eval pair(k, v)        = Pair(made, k, v)
+eval named(name(n), v) = Pair(made, name n, v)
+eval item(v)           = Item(made, v)
+
+# ---- functions and calls ------------------------------------------------------------------------------------------
+eval chain(e)                      = e
+eval chain(first, most..., get(n))   = GetField(chain(first, most...), name n)
+eval chain(first, most..., index(k)) = GetIndex(chain(first, most...), k)
+eval chain(first, most..., last)     = First(called(first, most..., last))
+eval body(ps, block(all...))   = { ps; all...; return Pack() }
+eval params(all...)            = { all... }
+eval param(n)                  = declare n = parameter
+eval variable(_)               = declare "..." = parameter
+# A function made: one that takes any number has all past its parameters in one more, `...`.
+eval make(n, f: Varying)       = closure f of n as varying
+eval make(n, f)                = closure f of n as function
+eval method_made(n, f: Varying) = closure f of n as varying taking "self"
+eval method_made(n, f)         = closure f of n as function taking "self"
+eval function(_, target(n), f) = { let made = make(n, f); variable n = made else SetGlobal(name n, made) }
+eval function(_, target(first, most..., get(n)), f) = { let o = target(first, most...); SetField(o, name n, make(n, f)) }
+eval function(_, target(all...), self(n), f)        = { let o = target(all...); SetField(o, name n, method_made(n, f)) }
+eval target(n)                 = variable n else GetGlobal(name n)
+eval target(first, most..., get(n)) = GetField(target(first, most...), name n)

@@ -1,0 +1,96 @@
+# What a Lua value is, and what there is on the heap.
+value Value = Number: Float | True | False | Nil | object
+
+object String    { bytes: Bytes, hash: Int }
+object Function  { name: String?, arity: Int, varies: Truth, code: Code }
+object Cell      { var value: Value }
+object Closure   { function: Function, cells: [Cell] }
+object Native    { name: String, arity: Int, code: NativeCode }
+# Values from 1 to `count` are `items`; the others are found by their keys, a power of two of places,
+# each a key and its value (Nil where it has been taken away). `used`: how many places have a key.
+object Table     { var meta: Table?, var items: [Value], var count: Int, var keys: [Value?], var values: [Value], var used: Int }
+# Any number of values but one, where a function gives them, or is given them for its `...`. No
+# variable ever has it, nor any part of a table: what wants one value takes the first (First).
+object Values    { items: [Value] }
+# `start`: the function it runs, first of all.
+object Coroutine { fiber: Fiber, start: Value }
+# Functions that go on from where they were: a coroutine as one, and what gives match after match.
+object Wrapped   { coroutine: Coroutine }
+object Matches   { text: Bytes, pattern: Bytes, var at: Int }
+# The coroutine that runs, if one does.
+object Running   { var coroutine: Coroutine? }
+
+kept nothing: Values = new Values { items: array [Value; 0] }
+kept globals: Table = new_table()
+# What texts have for a metatable: its __index is the table `string`.
+kept texts: Table = new_table()
+kept running: Running = new Running { coroutine: none }
+
+truth(v) = not (v is Nil or v is False)
+# A text written in the program, made once for each.
+symbols(t): String = string_of(t)
+enters(c: Closure) = c.function.code
+functions(c: Code, n: String?, arity: Int, kind: String): Function {
+  let varies = kind == name "varying" or kind == name "script" or kind == name "chunk"
+  new Function { name: n, arity: if kind == name "varying" { arity - 1 } else { arity }, varies: varies, code: c }
+}
+natives(n: String, arity: Int, code: NativeCode): Native = new Native { name: n, arity: arity, code: code }
+
+fn string_of(t: Bytes): String = new String { bytes: t, hash: text_hash_short(t) }
+
+show(v)
+  | v: Number    => number_digits(v, 14)
+  | v: True      => "true"
+  | v: False     => "false"
+  | v: Nil       => "nil"
+  | v: String    => v.bytes
+  | v: Table     => "table: {address(v)}"
+  | v: Closure   => "function: {address(v)}"
+  | v: Native    => "function: builtin: {address(v)}"
+  | v: Coroutine => "thread: {address(v)}"
+  | v: Function  => "function"
+  | v: Values    => "values"
+  | v: Cell      => "cell"
+  | v: Wrapped   => "function: {address(v)}"
+  | v: Matches   => "function: {address(v)}"
+  | v: Running   => "running"
+
+fn address(v: Value): Bytes = written_whole("0x%014llx", value_word(v))
+fn type_name(v: Value): Bytes {
+  if v is Number { return "number"; }
+  if v is True or v is False { return "boolean"; }
+  if v is Nil { return "nil"; }
+  if v is String { return "string"; }
+  if v is Table { return "table"; }
+  if v is Coroutine { return "thread"; }
+  "function"
+}
+
+# ---- what the engine makes of the program's functions (engine/meaning.coil) ------------------------
+op Closure(const function: Function, const cells: Int)
+  | => new Closure { function: function, cells: array [Cell; cells] }
+op Capture(c, const at: Int, cell)
+  | c: Closure, cell: Cell => { c.cells[at] = cell; c }
+  | error "a closure captures a cell (this is a mistake of the compiler)"
+op Cell(v) | => new Cell { value: v }
+op Captured(c, const at: Int)
+  | c: Closure => c.cells[at]
+  | error "only a closure has cells (this is a mistake of the compiler)"
+op GetCell(c)
+  | c: Cell => c.value
+  | error "only a cell has a value (this is a mistake of the compiler)"
+op SetCell(c, v)
+  | c: Cell => { c.value = v; v }
+  | error "only a cell has a value (this is a mistake of the compiler)"
+
+# As the engine makes better code of them: a function's constants, jumps and places have room enough
+# for any program that a person writes.
+bytecode {
+  place 2
+  constant 2 "function or expression too complex"
+  jump 4 "chunk has too many syntax levels" "chunk has too many syntax levels"
+  whole 2
+  immediate True, False, Nil
+  locals 200 "too many local variables (limit is 200)"
+  captures 60 "too many upvalues (limit is 60)"
+}

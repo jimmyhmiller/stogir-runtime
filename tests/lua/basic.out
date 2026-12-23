@@ -1,0 +1,38 @@
+hello	1	1.5	nil	true	3.3333333333333	1024	1	2	ab1
+1	2	nil	1	2	3
+1
+5	1	5	6	7	8	9
+1 2 3 
+3 2 1 
+1=1 2=2 3=3 4=8 5=9 
+6
+1
+2	3	3	4
+2	20	nil
+2	1
+7	9	4
+2	b	3
+false	tests/lua/basic.lua:19: bad
+true
+true
+foo!	2	add	true	true	false	TT	cc	cc
+3	20	7
+false	cannot resume dead coroutine
+xxx	HELLO	3	3  0.33 s "a\
+b"
+5	3	key	heLLo	2
+one.two.three.
+1e+15	1e+100	16	1.2345678901234e+14	0.1	inf	-inf	31	12	35	nil
+true	true	true	false	false	15	12
+2	3
+1, 2, x
+1	2	5	8
+8	5	2	1
+0	8	5	2	1	9
+9	0	4
+6
+nil	[string "x = = 1"]:1: unexpected symbol near '='
+g	false	false
+false	e?
+-2	5	inf	3.1415926535898
+status 0

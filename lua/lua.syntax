@@ -1,0 +1,87 @@
+# Lua 5.1. A rule with a sentence for a label has to match where it is come to: if it does
+# not, the sentence is the error.
+syntax start Program;
+space Space;
+word Word;
+comment Comment;
+
+Program   = ("#" [^\n]*)? Space @program((!End !Closing Statement)*) ProgramEnds;
+Block     = @block((!Closing !End Statement)*);
+Closing   = ("end" | "elseif" | "else" | "until") !Word;
+
+Statement = (Local | Function | Return | Break | Do | While | Repeat | If | For | Assign) ';'?;
+Local     = 'local' (@localfunction('function' LocalName Body) | @local(@names(LocalName (',' LocalName)*) @values(('=' List)?)));
+Function  = @function(@keyword('function') @target(LocalName ('.' @get(FieldName))*) (@self(':' FieldName))? Body);
+Return    = @return('return' @values((!Closing !End !';' List)?) ';'? ReturnEnds);
+Break     = @break(@keyword('break'));
+Do        = @do('do' Block BlockEnds);
+While     = @while('while' Expression DoOpens Block BlockEnds);
+Repeat    = @repeat('repeat' Block UntilCloses Expression);
+If        = 'if' Rest;
+Rest      = @if(Expression ThenOpens Block ('elseif' Rest | 'else' Block BlockEnds | BlockEnds));
+For       = 'for' (@fornumber(LocalName "=" !"=" Space Expression StepComma Expression (',' Expression)? DoOpens Block BlockEnds)
+                  | @forin(@names(LocalName (',' LocalName)*) InOpens @values(List) DoOpens Block BlockEnds));
+Assign    = @assign(@targets(Suffixed (',' Suffixed)*) (@equals("=" !"=" Space) @values(List))?);
+
+List       = Expression (',' Expression)*;
+Expression = @or(And ('or' And)*);
+And        = @and(Comparison ('and' Comparison)*);
+Comparison = @binary(Concat (@op('==' | '~=' | '<=' | '>=' | '<' | '>') Concat)*);
+Concat     = @concat(Sum (".." !"." Space Concat)?);
+Sum        = @binary(Term (@op('+' | '-') Term)*);
+Term       = @binary(Unary (@op('*' | '/' | '%') Unary)*);
+Unary      = @not('not' Unary) | @length('#' Unary) | @negate('-' Unary) | Power;
+Power      = @power(Simple ('^' Unary)?);
+Simple     = @hexadecimal("0" [xX] [0-9a-fA-F]+ NumberEnds) Space
+           | @number(([0-9]+ ("." !"." [0-9]*)? | "." [0-9]+) ([eE] [-+]? [0-9]+)? NumberEnds) Space
+           | Text | @nil('nil') | @true('true') | @false('false') | @rest('...')
+           | @lambda('function' Body) | Table | Suffixed;
+Suffixed   = @chain((Name | @paren('(' Expression GroupCloses) | NoSymbol)
+                    (@get("." !"." Space FieldName) | @index("[" !"[" !"=" Space Expression IndexCloses) | @method(':' FieldName MethodArgs) | Args)*);
+Args       = @args('(' (!')' List)? ArgsClose) | @args(Table) | @args(Text);
+MethodArgs "function arguments expected" = Args;
+Table      = @table('{' (!'}' Field ((',' | ';') !'}' Field)* (',' | ';')?)? TableCloses);
+Field      = @pair("[" !"[" !"=" Space Expression IndexCloses EqualsHere Expression) | @named(Name "=" !"=" Space Expression) | @item(Expression);
+Body       = @body(ParamsOpen @params((!')' Param (',' Param)*)?) ParamsClose Block BlockEnds);
+Param      = @variable('...' &')') | @param(LocalName);
+
+Text       = (["] @string(([^"\\\n] | "\\" .)*) StringCloses | ['] @string(([^'\\\n] | "\\" .)*) SingleCloses
+              | @long(Long)) Space;
+Long       = "[[" LongRest0 | "[=[" LongRest1 | "[==[" LongRest2 | "[===[" LongRest3 | "[====[" LongRest4 | "[=" LongTooDeep;
+LongRest0 "unfinished long string" = (!"]]" .)* "]]";
+LongRest1 "unfinished long string" = (!"]=]" .)* "]=]";
+LongRest2 "unfinished long string" = (!"]==]" .)* "]==]";
+LongRest3 "unfinished long string" = (!"]===]" .)* "]===]";
+LongRest4 "unfinished long string" = (!"]====]" .)* "]====]";
+LongTooDeep "long brackets have at most four '=' here" = !"" .;
+
+LocalName    "'<name>' expected"  = Name;
+FieldName    "'<name>' expected"  = Name;
+BlockEnds    "'end' expected"     = 'end';
+ReturnEnds   "'end' expected"     = &(Closing | End);
+ProgramEnds  "'<eof>' expected"   = End;
+UntilCloses  "'until' expected"   = 'until';
+DoOpens      "'do' expected"      = 'do';
+ThenOpens    "'then' expected"    = 'then';
+InOpens      "'=' or 'in' expected" = 'in';
+StepComma    "',' expected"       = ',';
+ParamsOpen   "'(' expected"       = '(';
+ParamsClose  "')' expected"       = ')';
+ArgsClose    "')' expected"       = ')';
+GroupCloses  "')' expected"       = ')';
+IndexCloses  "']' expected"       = ']';
+TableCloses  "'}' expected"       = '}';
+EqualsHere   "'=' expected"       = '=';
+StringCloses "unfinished string"  = ["];
+SingleCloses "unfinished string"  = ['];
+NumberEnds   "malformed number"   = ![a-zA-Z0-9_];
+NoSymbol     "unexpected symbol"  = !"" .;
+
+Name    = !Keyword @name([a-zA-Z_] Word*) Space;
+Token "unexpected symbol" = [a-zA-Z_] Word* | [0-9] [a-zA-Z0-9_.]* | "..." | ".." | "==" | "~=" | "<=" | ">=" | ["] [^"\n]* ["]? | ['] [^'\n]* [']? | .;
+End     = !.;
+Keyword = ("and" | "break" | "do" | "elseif" | "else" | "end" | "false" | "for" | "function" | "if" | "in" | "local" | "nil" | "not"
+         | "or" | "repeat" | "return" | "then" | "true" | "until" | "while") !Word;
+Word    = [a-zA-Z0-9_];
+Space   = ([ \t\r\n\x0b\x0c] | Comment)*;
+Comment = "--" ("[[" (!"]]" .)* "]]" | "[=[" (!"]=]" .)* "]=]" | "[==[" (!"]==]" .)* "]==]" | "[===[" (!"]===]" .)* "]===]" | !("[" "="* "[") [^\n]*);

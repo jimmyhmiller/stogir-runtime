@@ -1,0 +1,384 @@
+# The functions a Lua program has from the start: the basic ones, and `table`, `math`, `os`, `io` and
+# `coroutine` (`string` is in strings.rt).
+
+# `string.len` is `len` in the table `string`.
+op DefineNative(const n: String, v) | => { define(n, v); v }
+op DefineRest() | => { define_rest(); nothing }
+fn define(n: String, v: Value) {
+  let dot = find_byte(n.bytes, 46, 0)
+  if dot < 0 { put(globals, n, v); return; }
+  let library = name(cut(n.bytes, 0, dot))
+  # What the library itself wants, and no program sees.
+  if library == name "hidden" { return; }
+  put(library_named(library), name(cut(n.bytes, dot + 1, n.bytes.length)), v)
+}
+fn library_named(n: String): Table {
+  let there = get(globals, n)
+  if there is Table { return there; }
+  let made = new_table()
+  put(globals, n, made)
+  made
+}
+fn define_rest() {
+  put(globals, name "_G", globals)
+  put(globals, name "_VERSION", string_of("Lua 5.1"))
+  put(texts, name "__index", library_named(name "string"))
+  let math = library_named(name "math")
+  put(math, name "pi", 3.141592653589793)
+  put(math, name "huge", 1.0 / 0.0)
+}
+
+# ---- what a function is given ---------------------------------------------------------------------
+fn table_in(v: Value, n: Int, to: Bytes): Table = if v is Table { v } else { error bad_argument(n, to, "table expected, got {type_name(v)}") }
+fn number_given(v: Value, n: Int, to: Bytes): Float {
+  let x = number_of(v)
+  if x is Number { x } else { error bad_argument(n, to, "number expected, got {type_name(v)}") }
+}
+fn whole_given(v: Value, n: Int, to: Bytes): Int = whole(number_given(v, n, to))
+fn whole_or(v: Value, other: Int, n: Int, to: Bytes): Int = if v is Nil { other } else { whole_given(v, n, to) }
+fn text_given(v: Value, n: Int, to: Bytes): Bytes {
+  if v is String { return v.bytes; }
+  if v is Number { said(v) } else { error bad_argument(n, to, "string expected, got {type_name(v)}") }
+}
+fn coroutine_given(v: Value, to: Bytes): Coroutine = if v is Coroutine { v } else { error bad_argument(1, to, "coroutine expected") }
+fn function_given(v: Value, to: Bytes): Value = if callable(v) { v } else { error bad_argument(1, to, "function expected, got {type_name(v)}") }
+
+# ---- basic ------------------------------------------------------------------------------------------
+fn text_of(v: Value): Value {
+  let does = handler(name "__tostring", v)
+  if does is Nil { if v is String { v } else { string_of(said(v)) } } else { first(call1(does, v)) }
+}
+native print(args...) {
+  let out = ""
+  for i in 0 .. args.count {
+    let t = text_of(args[i])
+    if not (t is String) { error "'tostring' must return a string to 'print'" }
+    if i > 0 { out = out + "\t" }
+    out = out + said(t)
+  }
+  print(out + "\n")
+  nothing
+}
+native tostring(v) = text_of(v)
+native type(v) = name(type_name(v))
+native tonumber(v, base) {
+  let b = whole_or(base, 10, 2, "tonumber")
+  if b == 10 { let x = number_of(v); return if x is Number { x } else { Nil }; }
+  if b < 2 or b > 36 { error bad_argument(2, "tonumber", "base out of range") }
+  number_in_base(text_given(v, 1, "tonumber"), b)
+}
+native rawget(t, k) = get(table_in(t, 1, "rawget"), k)
+native rawset(t, k, v) { put_checked(table_in(t, 1, "rawset"), k, v); t }
+native rawequal(a, b) = same_key(a, b)
+native getmetatable(v) {
+  let m = meta_of(v)
+  if m is Table {
+    let shown = get(m, name "__metatable")
+    if shown is Nil { m } else { shown }
+  } else { Nil }
+}
+native setmetatable(t, m) {
+  let to = table_in(t, 1, "setmetatable")
+  if m is Nil or m is Table { } else { error bad_argument(2, "setmetatable", "nil or table expected") }
+  if not (handler(name "__metatable", t) is Nil) { error "cannot change a protected metatable" }
+  if m is Table {
+    if not (get(m, name "__mode") is Nil) { error "tables with weak keys or values (__mode) are not supported" }
+    to.meta = m
+  } else { to.meta = none }
+  t
+}
+native next(t, k) = after(table_in(t, 1, "next"), k)
+native pairs(t) = three(native "next", table_in(t, 1, "pairs"), Nil)
+native ipairs(t) = three(native "hidden.next_item", table_in(t, 1, "ipairs"), 0.0)
+native hidden.next_item(t, i) {
+  let n = number_given(i, 2, "ipairs") + 1.0
+  let v = index(t, n)
+  if v is Nil { Nil } else { two(n, v) }
+}
+fn three(a: Value, b: Value, c: Value): Values {
+  let v = new Values { items: array [Value; 3] }
+  v.items[0] = a; v.items[1] = b; v.items[2] = c
+  v
+}
+native select(n, args...) {
+  if n is String { if n.bytes == "#" { return real(args.count); } }
+  let i = whole_given(n, 1, "select")
+  if i < 0 { i = args.count + i + 1 }
+  if i < 1 { error bad_argument(1, "select", "index out of range") }
+  one_or_many(packed(args, i - 1))
+}
+native unpack(t, i, j) = unpacked(table_in(t, 1, "unpack"), whole_or(i, 1, 2, "unpack"), j)
+fn unpacked(t: Table, from: Int, j: Value): Value {
+  let to = if j is Nil { length(t) } else { whole_given(j, 3, "unpack") }
+  if from > to { return nothing; }
+  if to - from >= 200000 { error "too many results to unpack" }
+  let v = new Values { items: array [Value; to - from + 1] }
+  for k in from .. to + 1 { v.items[k - from] = get(t, real(k)) }
+  one_or_many(v)
+}
+native assert(v, args...) {
+  if truth(v) { return if args.count == 0 { v } else { with_first(v, packed(args, 0)) }; }
+  if args.count > 0 { if not (args[0] is Nil) { error text_given(args[0], 2, "assert") } }
+  error "assertion failed!"
+}
+native error(v, level) {
+  let l = whole_or(level, 1, 2, "error")
+  if v is String and l > 0 { error string_of("{place(l)}{v}") }
+  error v
+}
+fn with_first(a: Value, rest: Value): Value {
+  let n = count_of(rest)
+  let v = new Values { items: array [Value; n + 1] }
+  v.items[0] = a
+  for i in 0 .. n { v.items[i + 1] = pick(rest, i) }
+  one_or_many(v)
+}
+native collectgarbage(what) {
+  let how = if what is Nil { "collect" } else { text_given(what, 1, "collectgarbage") }
+  if how == "collect" { collect_now(); return 0.0; }
+  if how == "count" { return real(bytes_used()) / 1024.0; }
+  error "collectgarbage does only 'collect' and 'count' here"
+}
+
+# ---- programs from texts --------------------------------------------------------------------------------
+native loadstring(t, called) {
+  let text = text_given(t, 1, "loadstring")
+  loaded(text, if called is Nil { chunk_name(text) } else { shown_name(text_given(called, 2, "loadstring")) })
+}
+native load(f, called) {
+  let does = function_given(f, "load")
+  let text = ""
+  let going = true
+  while going {
+    let more = first(again Call(does))
+    if more is Nil { going = false } else {
+      let piece = text_given(more, 1, "load")
+      if piece.length == 0 { going = false } else { text = text + piece }
+    }
+  }
+  loaded(text, if called is Nil { "=(load)" } else { shown_name(text_given(called, 2, "load")) })
+}
+fn loaded(text: Bytes, path: Bytes): Value {
+  let f = compile(text, path)
+  if f is Function { return new Closure { function: f, cells: array [Cell; 0] }; }
+  let wrong = compile_error()
+  # As a program has it, without what the whole program says it with.
+  two(Nil, string_of(cut(wrong, 5, wrong.length - 1)))
+}
+# A name that begins with = or @ is what follows; any other is the text itself.
+fn shown_name(t: Bytes): Bytes {
+  if t.length > 0 { if t[0] == 61 or t[0] == 64 { return cut(t, 1, t.length); } }
+  chunk_name(t)
+}
+fn chunk_name(t: Bytes): Bytes {
+  let end = find_byte(t, 10, 0)
+  let line = if end < 0 { t } else { cut(t, 0, end) }
+  let most = 60 - 15
+  if line.length > most { return "[string \"{cut(line, 0, most)}...\"]"; }
+  if end < 0 { "[string \"{line}\"]" } else { "[string \"{line}...\"]" }
+}
+
+# ---- errors that are caught, and coroutines -----------------------------------------------------------------
+# What a fiber does with the first it is sent: a function, and what that is given.
+fibers(v) = begun(v)
+fn begun(v: Value): Value = if v is Values { again Call(v.items[0], v.items... past 1) } else { again Call(v) }
+native pcall(f, args...) {
+  let x = fiber_attempt()
+  let r = fiber_send(x, with_first(f, packed(args, 0)))
+  if fiber_state(x) == 5 { two(false, r) } else { with_first(true, r) }
+}
+native xpcall(f, handler) {
+  let x = fiber_attempt()
+  let r = fiber_send(x, f)
+  if fiber_state(x) != 5 { return with_first(true, r); }
+  let h = call1(handler, r)
+  with_first(false, h)
+}
+native coroutine.create(f) = coroutine_of(function_given(f, "create"))
+fn coroutine_of(f: Value): Coroutine = new Coroutine { fiber: fiber_new(), start: f }
+native coroutine.wrap(f) = new Wrapped { coroutine: coroutine_of(function_given(f, "wrap")) }
+native coroutine.resume(c, args...) {
+  let to = coroutine_given(c, "resume")
+  let state = fiber_state(to.fiber)
+  if state > 1 { return two(false, string_of("cannot resume {if state < 4 { "non-suspended" } else { "dead" }} coroutine")); }
+  let r = run_on(to, one_or_many(packed(args, 0)))
+  if fiber_state(to.fiber) == 5 { two(false, r) } else { with_first(true, r) }
+}
+# The same as a function: an error goes on.
+fn resumed(c: Coroutine, v: Value): Value {
+  let state = fiber_state(c.fiber)
+  if state > 1 { error "cannot resume {if state < 4 { "non-suspended" } else { "dead" }} coroutine" }
+  let r = run_on(c, v)
+  if fiber_state(c.fiber) == 5 { error r }
+  r
+}
+fn run_on(c: Coroutine, v: Value): Value {
+  let was = running.coroutine
+  let sent = if fiber_state(c.fiber) == 0 { with_first(c.start, v) } else { v }
+  running.coroutine = c
+  let r = fiber_send(c.fiber, sent)
+  running.coroutine = was
+  r
+}
+native coroutine.yield(args...) {
+  if running.coroutine is none { error "attempt to yield from outside a coroutine" }
+  fiber_give(one_or_many(packed(args, 0)))
+}
+native coroutine.status(c) {
+  let state = fiber_state(coroutine_given(c, "status").fiber)
+  if state < 2 { return name "suspended"; }
+  if state == 2 { return name "running"; }
+  if state == 3 { name "normal" } else { name "dead" }
+}
+native coroutine.running() { let c = running.coroutine; if c is none { return Nil; } c }
+
+# ---- tables -----------------------------------------------------------------------------------------------------
+native table.insert(t, args...) {
+  let to = table_in(t, 1, "insert")
+  let n = length(to)
+  if args.count == 1 { put(to, real(n + 1), args[0]); return nothing; }
+  if args.count != 2 { error "wrong number of arguments to 'insert'" }
+  let at = whole_given(args[0], 2, "insert")
+  let i = if at > n + 1 { at } else { n + 1 }
+  while i > at { put(to, real(i), get(to, real(i - 1))); i = i - 1 }
+  put(to, real(at), args[1])
+  nothing
+}
+native table.remove(t, at) {
+  let from = table_in(t, 1, "remove")
+  let n = length(from)
+  let i = whole_or(at, n, 2, "remove")
+  if n == 0 or i < 1 or i > n { return nothing; }
+  let v = get(from, real(i))
+  while i < n { put(from, real(i), get(from, real(i + 1))); i = i + 1 }
+  put(from, real(n), Nil)
+  v
+}
+native table.concat(t, between, i, j) {
+  let from = table_in(t, 1, "concat")
+  let b = if between is Nil { "" } else { text_given(between, 2, "concat") }
+  let first = whole_or(i, 1, 3, "concat")
+  let last = if j is Nil { length(from) } else { whole_given(j, 4, "concat") }
+  let out = new Text { bytes: bytes_new(64), count: 0 }
+  let k = first
+  while k <= last {
+    let v = get(from, real(k))
+    if not (v is String or v is Number) { error "invalid value ({type_name(v)}) at index {k} in table for 'concat'" }
+    write(out, said(v))
+    if k < last { write(out, b) }
+    k = k + 1
+  }
+  written(out)
+}
+native table.getn(t) = real(length(table_in(t, 1, "getn")))
+native table.maxn(t) {
+  let from = table_in(t, 1, "maxn")
+  let most = real(from.count)
+  for i in 0 .. from.keys.room {
+    let k = from.keys[i]
+    if k is Number { if k > most and not (from.values[i] is Nil) { most = k } }
+  }
+  most
+}
+native table.sort(t, less) {
+  let of = table_in(t, 1, "sort")
+  let n = length(of)
+  # In runs that are in order, each twice as long as the last, from one buffer to another.
+  let a = array [Value; n]
+  let b = array [Value; n]
+  for i in 0 .. n { a[i] = get(of, real(i + 1)) }
+  let run = 1
+  while run < n {
+    let start = 0
+    while start < n {
+      let middle = least(start + run, n)
+      let end = least(start + run * 2, n)
+      let i = start
+      let j = middle
+      for k in start .. end {
+        let right = false
+        if i >= middle { right = true } else { if j < end { let x = a[i]; let y = a[j]; right = before(less, y, x) } }
+        if right { b[k] = a[j]; j = j + 1 } else { b[k] = a[i]; i = i + 1 }
+      }
+      start = end
+    }
+    let was = a
+    a = b
+    b = was
+    run = run * 2
+  }
+  for i in 0 .. n { put(of, real(i + 1), a[i]) }
+  nothing
+}
+fn before(less: Value, a: Value, b: Value): Truth = if less is Nil { truth(again Less(a, b)) } else { truth(first(call2(less, a, b))) }
+fn least(a: Int, b: Int): Int = if a < b { a } else { b }
+
+# ---- numbers ----------------------------------------------------------------------------------------------------------
+native math.floor(x) = number_floor(number_given(x, 1, "floor"))
+native math.ceil(x)  = number_ceil(number_given(x, 1, "ceil"))
+native math.sqrt(x)  = number_sqrt(number_given(x, 1, "sqrt"))
+native math.abs(x)   { let n = number_given(x, 1, "abs"); if n < 0.0 { -n } else { n + 0.0 } }
+native math.sin(x)   = number_sin(number_given(x, 1, "sin"))
+native math.cos(x)   = number_cos(number_given(x, 1, "cos"))
+native math.tan(x)   = number_tan(number_given(x, 1, "tan"))
+native math.asin(x)  = number_asin(number_given(x, 1, "asin"))
+native math.acos(x)  = number_acos(number_given(x, 1, "acos"))
+native math.atan(x)  = number_atan(number_given(x, 1, "atan"))
+native math.sinh(x)  = number_sinh(number_given(x, 1, "sinh"))
+native math.cosh(x)  = number_cosh(number_given(x, 1, "cosh"))
+native math.tanh(x)  = number_tanh(number_given(x, 1, "tanh"))
+native math.exp(x)   = number_exp(number_given(x, 1, "exp"))
+native math.log(x)   = number_log(number_given(x, 1, "log"))
+native math.log10(x) = number_log10(number_given(x, 1, "log10"))
+native math.deg(x)   = number_given(x, 1, "deg") / (3.141592653589793 / 180.0)
+native math.rad(x)   = number_given(x, 1, "rad") * (3.141592653589793 / 180.0)
+native math.pow(x, y)   = number_pow(number_given(x, 1, "pow"), number_given(y, 2, "pow"))
+native math.fmod(x, y)  = number_fmod(number_given(x, 1, "fmod"), number_given(y, 2, "fmod"))
+# As 5.0 called it, which 5.1 has too.
+native math.mod(x, y)   = number_fmod(number_given(x, 1, "mod"), number_given(y, 2, "mod"))
+native math.atan2(x, y) = number_atan2(number_given(x, 1, "atan2"), number_given(y, 2, "atan2"))
+native math.ldexp(x, n) = number_given(x, 1, "ldexp") * number_pow(2.0, number_given(n, 2, "ldexp"))
+native math.modf(v) {
+  let x = number_given(v, 1, "modf")
+  let n = if x < 0.0 { number_ceil(x) } else { number_floor(x) }
+  two(n, if n == x { 0.0 } else { x - n })
+}
+native math.frexp(v) {
+  let x = number_given(v, 1, "frexp")
+  let e = 0
+  if x == 0.0 or x != x or x == x * 2.0 { return two(x, 0.0); }
+  while x >= 1.0 or x <= -1.0 { x = x / 2.0; e = e + 1 }
+  while x < 0.5 and x > -0.5 { x = x * 2.0; e = e - 1 }
+  two(x, real(e))
+}
+native math.max(x, args...) {
+  let most = number_given(x, 1, "max")
+  for i in 0 .. args.count { let y = number_given(args[i], i + 2, "max"); if y > most { most = y } }
+  most
+}
+native math.min(x, args...) {
+  let least = number_given(x, 1, "min")
+  for i in 0 .. args.count { let y = number_given(args[i], i + 2, "min"); if y < least { least = y } }
+  least
+}
+native math.randomseed(x) { random_seed(whole_given(x, 1, "randomseed")); nothing }
+native math.random(m, n) {
+  let r = random()
+  if m is Nil { return r; }
+  let from = if n is Nil { 1.0 } else { number_given(m, 1, "random") }
+  let to = if n is Nil { number_given(m, 1, "random") } else { number_given(n, 2, "random") }
+  if from > to { error bad_argument(if n is Nil { 1 } else { 2 }, "random", "interval is empty") }
+  number_floor(r * (to - from + 1.0)) + from
+}
+
+# ---- the system -----------------------------------------------------------------------------------------------------------
+native os.clock() = seconds_run()
+native os.time(t) = if t is Nil { seconds_since_1970() } else { error "os.time takes no table here" }
+native os.difftime(a, b) = number_given(a, 1, "difftime") - (if b is Nil { 0.0 } else { number_given(b, 2, "difftime") })
+native os.exit(status) { end_program(whole_or(status, 0, 1, "exit")); nothing }
+native io.write(args...) {
+  let out = ""
+  for i in 0 .. args.count { out = out + text_given(args[i], i + 1, "write") }
+  print(out)
+  true
+}

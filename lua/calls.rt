@@ -1,0 +1,89 @@
+# What calling does; and many values where there may be any number of them: what a function gives
+# is one value, or, where it gives any other number of them, a Values.
+
+op Call(f, args...)
+  | f: Closure, per to = f.function, not to.varies => enter f(f, args... to to.arity else Nil)
+  | f: Closure => enter f(f, args... to f.function.arity else Nil, packed(args, f.function.arity))
+  | f: Native  => f.code(args... at least f.arity else Nil)
+  | => call_other(f, packed(args, 0))
+# The last of what it is given may be many.
+op CallMany(f, args...)
+  | => call_values(f, gathered(args))
+# A method of `o`: a function that is in it, or where its metatable says, given `o` first.
+op Invoke(o, const n: String, args...)
+  | => again Call(index(o, n), o, args...)
+op InvokeMany(o, const n: String, args...)
+  | => call_method(index(o, n), o, gathered(args))
+
+fn call_values(f: Value, v: Values): Value = again Call(f, v.items...)
+fn call_method(f: Value, o: Value, v: Values): Value = again Call(f, o, v.items...)
+fn call_other(f: Value, v: Values): Value {
+  if f is Wrapped { return resumed(f.coroutine, one_or_many(v)); }
+  if f is Matches { return next_match(f); }
+  let does = handler(name "__call", f)
+  if does is Nil { error "attempt to call a {type_name(f)} value" }
+  again Call(does, f, v.items...)
+}
+fn call1(f: Value, a: Value): Value = again Call(f, a)
+fn call2(f: Value, a: Value, b: Value): Value = again Call(f, a, b)
+fn call3(f: Value, a: Value, b: Value, c: Value): Value = again Call(f, a, b, c)
+
+# ---- many values ---------------------------------------------------------------------------------------
+op First(v)
+  | v: Number => v
+  | v: Values => first(v)
+  | => v
+op Pick(v, const n: Int)
+  | v: Values, n < v.items.room => v.items[n]
+  | v: Values => Nil
+  | n == 0 => v
+  | => Nil
+op Pack(args...)   | args.count == 0 => nothing
+                   | args.count == 1 => args[0]
+                   | => packed(args, 0)
+# As Pack, where the last may be many.
+op Gather(args...) | => one_or_many(gathered(args))
+# What a program is given for its `...`.
+op Given(v)        | v: Values => v
+                   | => nothing
+
+fn first(v: Value): Value = if v is Values { if v.items.room > 0 { v.items[0] } else { Nil } } else { v }
+fn pick(v: Value, n: Int): Value {
+  if v is Values { if n < v.items.room { v.items[n] } else { Nil } } else { if n == 0 { v } else { Nil } }
+}
+fn count_of(v: Value): Int = if v is Values { v.items.room } else { 1 }
+fn one_or_many(v: Values): Value = if v.items.room == 1 { v.items[0] } else { v }
+# Those from the `from`th on.
+fn packed(args: Words, from: Int): Values {
+  if args.count <= from { return nothing; }
+  let v = new Values { items: array [Value; args.count - from] }
+  for i in from .. args.count { v.items[i - from] = args[i] }
+  v
+}
+fn gathered(args: Words): Values {
+  if args.count == 0 { return nothing; }
+  let last = args[args.count - 1]
+  let before = args.count - 1
+  let v = new Values { items: array [Value; before + count_of(last)] }
+  for i in 0 .. before { v.items[i] = args[i] }
+  for i in before .. v.items.room { v.items[i] = pick(last, i - before) }
+  v
+}
+
+# ---- loops ---------------------------------------------------------------------------------------------------
+op ForNumber(v, const what: String)
+  | v: Number => v
+  | => for_number(v, what)
+fn for_number(v: Value, what: String): Value {
+  let x = number_of(v)
+  if x is Number { x } else { error "'for' {what} must be a number" }
+}
+op Goes(i, limit, step)
+  | i: Number, limit: Number, step: Number, step > 0.0 => i <= limit
+  | i: Number, limit: Number, step: Number => i >= limit
+  | error "'for' loop counts with numbers (this is a mistake of the compiler)"
+op Is(a) | => not (a is Nil)
+# The next values of `for … in`: what the function gives for the state and the last first value.
+op Next(f, s, c)
+  | => again Call(f, s, c)
+fn callable(v: Value): Truth = v is Closure or v is Native or v is Wrapped or v is Matches
