@@ -108,23 +108,34 @@ op Length(a)
   | error "attempt to get length of a {type_name(a)} value"
 
 # ---- what is in a table ------------------------------------------------------------------------------------------
-# A key that is written in the program is looked for where it is if nothing else is in its place, as
-# is most often so; and then in all the places it may be.
+# A key that is written in the program is a field where the table's shape says; or it is where the
+# metatable says, in a table with a shape too (`__index`), as what an object's class has is.
 op GetField(t, const n: String)
-  | t: Table, t.used > 0, at = n.hash & (t.keys.room - 1), t.keys[at] == n, v = t.values[at], not (v is Nil) => v
+  | t: Table, per s = t.shape, at = place(s, n), at >= 0, v = t.fields[at], not (v is Nil) => v
+  | t: Table, t.others is none, m = t.meta, m is Table, per s = t.shape, place(s, n) < 0,
+    per ms = m.shape, x = place(ms, name "__index"), x >= 0, c = m.fields[x], c: Table,
+    per cs = c.shape, at = place(cs, n), at >= 0, v = c.fields[at], not (v is Nil) => v
+  | t: String, per ms = texts.shape, x = place(ms, name "__index"), x >= 0, c = texts.fields[x], c: Table,
+    per cs = c.shape, at = place(cs, n), at >= 0, v = c.fields[at], not (v is Nil) => v
   | => index(t, n)
 op GetIndex(t, k)
   | t: Table, k: Number, i = whole(k), real(i) == k, i > 0, i <= t.count, v = t.items[i - 1], not (v is Nil) => v
-  | t: Table, k: String, t.used > 0, at = k.hash & (t.keys.room - 1), t.keys[at] == k, v = t.values[at], not (v is Nil) => v
+  | t: Table, k: String, o = t.others, o is Others, at = k.hash & (o.keys.room - 1), o.keys[at] == k, v = o.values[at], not (v is Nil) => v
   | => index(t, k)
+# A new field too, where no metatable has a say in that.
 op SetField(t, const n: String, v)
-  | t: Table, t.used > 0, at = n.hash & (t.keys.room - 1), t.keys[at] == n, was = t.values[at], not (was is Nil) => { t.values[at] = v; v }
-  | => { set_index(t, n, v); v }
+  | t: Table, per s = t.shape, at = place(s, n), at >= 0, was = t.fields[at], not (was is Nil) => { t.fields[at] = v; v }
+  | t: Table, t.others is none, t.meta is none, per s = t.shape, place(s, n) < 0, s.count < s.owner.most, after = with(s, n), s.count < t.fields.room
+      => { t.fields[s.count] = v; t.shape = after; v }
+  | t: Table, t.others is none, m = t.meta, m is Table, m.others is none, per s = t.shape, place(s, n) < 0, s.count < s.owner.most, after = with(s, n),
+    per ms = m.shape, place(ms, name "__newindex") < 0, s.count < t.fields.room
+      => { t.fields[s.count] = v; t.shape = after; v }
+  | => { set_field(t, n, v); v }
 op SetIndex(t, k, v)
   | t: Table, k: Number, not (v is Nil), i = whole(k), real(i) == k, i > 0, i <= t.count, was = t.items[i - 1], not (was is Nil) => { t.items[i - 1] = v; v }
-  | t: Table, t.meta is none, k: Number, not (v is Nil), t.used == 0, i = whole(k), real(i) == k, i == t.count + 1, i <= t.items.room
+  | t: Table, t.meta is none, k: Number, not (v is Nil), t.others is none, i = whole(k), real(i) == k, i == t.count + 1, i <= t.items.room
       => { t.items[i - 1] = v; t.count = i; v }
-  | t: Table, k: String, t.used > 0, at = k.hash & (t.keys.room - 1), t.keys[at] == k, was = t.values[at], not (was is Nil) => { t.values[at] = v; v }
+  | t: Table, k: String, o = t.others, o is Others, at = k.hash & (o.keys.room - 1), o.keys[at] == k, was = o.values[at], not (was is Nil) => { o.values[at] = v; v }
   | => { set_index(t, k, v); v }
 
 fn index(o: Value, k: Value): Value {
@@ -166,6 +177,14 @@ fn set_index(o: Value, k: Value, v: Value) {
   }
   error "loop in settable"
 }
+fn set_field(o: Value, n: String, v: Value) {
+  if o is Table {
+    let there = get(o, n)
+    let does = handler(name "__newindex", o)
+    if does is Nil or not (there is Nil) { put_named(o, n, v); return; }
+  }
+  set_index(o, n, v)
+}
 fn put_checked(t: Table, k: Value, v: Value) {
   if k is Nil { error "table index is nil" }
   if k is Number { if k != k { error "table index is NaN" } }
@@ -177,15 +196,15 @@ fn not_indexed(at: Value) {
 
 # ---- variables of the whole program -------------------------------------------------------------------------------
 op GetGlobal(const n: String)
-  | globals.used > 0, at = n.hash & (globals.keys.room - 1), globals.keys[at] == n, v = globals.values[at], not (v is Nil) => v
+  | per o = globals.others, at = found_in(o, n), at >= 0, v = o.values[at], not (v is Nil) => v
   | => index(globals, n)
 op SetGlobal(const n: String, v)
-  | globals.used > 0, at = n.hash & (globals.keys.room - 1), globals.keys[at] == n, was = globals.values[at], not (was is Nil) => { globals.values[at] = v; v }
+  | per o = globals.others, at = found_in(o, n), at >= 0, was = o.values[at], not (was is Nil) => { o.values[at] = v; v }
   | => { set_index(globals, n, v); v }
 
 # ---- making tables ---------------------------------------------------------------------------------------------------
-op Table(const items: Int, const others: Int) | => table_with(items, others)
-op Item(t, v)     | t: Table, not (v is Nil), t.used == 0, t.count < t.items.room => { t.items[t.count] = v; t.count = t.count + 1; v }
+op Table(const items: Int, const fields: Int) | => table_with(items, fields)
+op Item(t, v)     | t: Table, not (v is Nil), t.others is none, t.count < t.items.room => { t.items[t.count] = v; t.count = t.count + 1; v }
                   | t: Table => { add_item(t, v); v }
                   | error "only a table is made (this is a mistake of the compiler)"
 # The items a table is made of may end in Nil, or have it between them.

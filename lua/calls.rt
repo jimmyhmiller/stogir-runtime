@@ -9,14 +9,8 @@ op Call(f, args...)
 # The last of what it is given may be many.
 op CallMany(f, args...)
   | => call_values(f, gathered(args))
-# A method of `o`: a function that is in it, or where its metatable says, given `o` first.
-op Invoke(o, const n: String, args...)
-  | => again Call(index(o, n), o, args...)
-op InvokeMany(o, const n: String, args...)
-  | => call_method(index(o, n), o, gathered(args))
 
 fn call_values(f: Value, v: Values): Value = again Call(f, v.items...)
-fn call_method(f: Value, o: Value, v: Values): Value = again Call(f, o, v.items...)
 fn call_other(f: Value, v: Values): Value {
   if f is Wrapped { return resumed(f.coroutine, one_or_many(v)); }
   if f is Matches { return next_match(f); }

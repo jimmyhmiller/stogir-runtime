@@ -8,7 +8,9 @@
 ;;; from the key. Every site stays as long as the program, and holds what it remembers: compiled
 ;;; code takes it for granted. A key with which
 ;;; the case does not fit, as a test of the key alone says, is remembered too, so that compiled code
-;;; goes on to the next case there. A full site remembers nothing more. After the entries, a word of
+;;; goes on to the next case there. A case may have more keys than one, each got from what is found
+;;; before it: those after the first are among the found words. Of keys with which the case does not
+;;; fit, that word is minus how many there were by then, and only the words till then are there. A full site remembers nothing more. After the entries, a word of
 ;;; which cases were done there, a bit each, so that better code is made of those alone.
 (module stogir-runtime.engine.site)
 (import "coil.primitive" :as p)
@@ -19,7 +21,7 @@
 (import "coil.cc" :as cc)
 
 (const ENTRIES 8)
-(const FOUND 3)
+(const FOUND 8)
 (const WIDTH (+ 4 FOUND))
 (const PLAIN 0)
 (const REFERENCE 1)
@@ -61,7 +63,8 @@
   (p/index site (+ 1 (* j WIDTH))))
 (defn case-of [(e (ptr i64))] (-> i64) (load e))
 (defn key-of [(e (ptr i64))] (-> i64) (load (p/index e 1)))
-(defn fits? [(e (ptr i64))] (-> bool) (or (none? e) (!= (load (p/index e 2)) 0)))
+;;; Whether the case goes on once so many of its keys are the entry's.
+(defn goes-on? [(e (ptr i64)) (keys i64)] (-> bool) (or (none? e) (!= (load (p/index e 2)) (- 0 keys))))
 ;;; Of no entry, 0: code that has no entry to go by is never run (cases.coil).
 (defn found [(e (ptr i64)) (i i64)] (-> i64)
   (when (or (< i 0) (>= i FOUND)) (panic "an entry of a site has no word {}" i))
@@ -74,18 +77,19 @@
         (let [kind (& (>> what (* 2 w)) 3) word (load (p/index e (if (= w 0) 1 (+ 3 w))))]
           (when (!= kind PLAIN) (f kind word)))))))
 
-(defn remember! [(site (ptr i64)) (case i64) (key i64) (what i64) (fits bool) (a i64) (b i64) (c i64)] (-> void)
+(defn same-words? [(e (ptr i64)) (words (slice i64))] (-> bool)
+  (let [(mut same) true] (for [i (range 0 FOUND)] (when (!= (load (p/index e (+ 4 i))) (get words i)) (set! same false))) same))
+;;; `fits`: 1, or minus how many keys there were where it was found that the case does not fit.
+(defn remember! [(site (ptr i64)) (case i64) (key i64) (what i64) (fits i64) (words (slice i64))] (-> void)
   (when (and (not (none? site)) (< (entries site) ENTRIES))
     (let [(mut known) false]
       (for [j (range 0 (entries site))]
-        (let [e (entry site j)] (when (and (= (case-of e) case) (= (key-of e) key)) (set! known true))))
+        (let [e (entry site j)] (when (and (= (case-of e) case) (and (= (key-of e) key) (and (= (load (p/index e 2)) fits) (same-words? e words)))) (set! known true))))
       (when (not known)
         (let [e (p/index site (+ 1 (* (entries site) WIDTH)))]
           (store! e case)
           (store! (p/index e 1) key)
-          (store! (p/index e 2) (if fits 1 0))
+          (store! (p/index e 2) fits)
           (store! (p/index e 3) what)
-          (store! (p/index e 4) a)
-          (store! (p/index e 5) b)
-          (store! (p/index e 6) c)
+          (for [i (range 0 FOUND)] (store! (p/index e (+ 4 i)) (get words i)))
           (store! site (+ (entries site) 1)))))))

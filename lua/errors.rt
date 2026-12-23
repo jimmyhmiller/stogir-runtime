@@ -1,11 +1,11 @@
 # What goes wrong in a Lua program: an error is any value, and one the runtime says is a text, with
 # where it is before it.
-raises(message) = string_of("{place(1)}{message}")
+raises(message) = string_of("{said_at(1)}{message}")
 uncaught(v) = "lua: {if v is String or v is Number { said(v) } else { said(string_of("(error object is not a string)")) }}"
 fn said(v: Value): Bytes = "{v}"
 
 # Where the `level`th function is, as errors have it.
-fn place(level: Int): Bytes {
+fn said_at(level: Int): Bytes {
   let line = line_at(level)
   if line > 0 { "{path_at(level)}:{line}: " } else { "" }
 }

@@ -6,9 +6,18 @@ object Function  { name: String?, arity: Int, varies: Truth, code: Code }
 object Cell      { var value: Value }
 object Closure   { function: Function, cells: [Cell] }
 object Native    { name: String, arity: Int, code: NativeCode }
-# Values from 1 to `count` are `items`; the others are found by their keys, a power of two of places,
-# each a key and its value (Nil where it has been taken away). `used`: how many places have a key.
-object Table     { var meta: Table?, var items: [Value], var count: Int, var keys: [Value?], var values: [Value], var used: Int }
+# Values from 1 to `count` are `items`. What the program names in its text (`t.name`) are `fields`, as
+# the table's shape says (std/shapes.rt), Nil where one was taken away; and all else are the `others`.
+# A key is only ever in one of these.
+object Table     { var meta: Table?, var items: [Value], var count: Int, var shape: Shape, var fields: [Value], var others: Others? }
+# Found by their keys: a power of two of places, each a key and its value, Nil where that was taken
+# away. `used`: how many places have a key; one that has keeps it for good, so there is another
+# Others where there are to be more places.
+object Others    { keys: [Value?], values: [Value], var used: Int }
+object Name      = String
+object Owner     = Shapes
+# How many fields a table with these shapes has at most.
+object Shapes    { most: Int }
 # Any number of values but one, where a function gives them, or is given them for its `...`. No
 # variable ever has it, nor any part of a table: what wants one value takes the first (First).
 object Values    { items: [Value] }
@@ -21,9 +30,12 @@ object Matches   { text: Bytes, pattern: Bytes, var at: Int }
 object Running   { var coroutine: Coroutine? }
 
 kept nothing: Values = new Values { items: array [Value; 0] }
-kept globals: Table = new_table()
+# No shape has the name of a variable of the whole program: these are always `others`.
+kept globals: Table = table_of(shapes(0), 0, 0)
 # What texts have for a metatable: its __index is the table `string`.
 kept texts: Table = new_table()
+# The shape of a table that has no fields.
+kept bare: Shape = shapes(64)
 kept running: Running = new Running { coroutine: none }
 
 truth(v) = not (v is Nil or v is False)
@@ -54,6 +66,9 @@ show(v)
   | v: Wrapped   => "function: {address(v)}"
   | v: Matches   => "function: {address(v)}"
   | v: Running   => "running"
+  | v: Shape     => "shape"
+  | v: Shapes    => "shapes"
+  | v: Others    => "others"
 
 fn address(v: Value): Bytes = written_whole("0x%014llx", value_word(v))
 fn type_name(v: Value): Bytes {

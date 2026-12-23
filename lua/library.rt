@@ -10,7 +10,7 @@ fn define(n: String, v: Value) {
   let library = name(cut(n.bytes, 0, dot))
   # What the library itself wants, and no program sees.
   if library == name "hidden" { return; }
-  put(library_named(library), name(cut(n.bytes, dot + 1, n.bytes.length)), v)
+  put_named(library_named(library), name(cut(n.bytes, dot + 1, n.bytes.length)), v)
 }
 fn library_named(n: String): Table {
   let there = get(globals, n)
@@ -22,10 +22,10 @@ fn library_named(n: String): Table {
 fn define_rest() {
   put(globals, name "_G", globals)
   put(globals, name "_VERSION", string_of("Lua 5.1"))
-  put(texts, name "__index", library_named(name "string"))
+  put_named(texts, name "__index", library_named(name "string"))
   let math = library_named(name "math")
-  put(math, name "pi", 3.141592653589793)
-  put(math, name "huge", 1.0 / 0.0)
+  put_named(math, name "pi", 3.141592653589793)
+  put_named(math, name "huge", 1.0 / 0.0)
 }
 
 # ---- what a function is given ---------------------------------------------------------------------
@@ -123,7 +123,7 @@ native assert(v, args...) {
 }
 native error(v, level) {
   let l = whole_or(level, 1, 2, "error")
-  if v is String and l > 0 { error string_of("{place(l)}{v}") }
+  if v is String and l > 0 { error string_of("{said_at(l)}{v}") }
   error v
 }
 fn with_first(a: Value, rest: Value): Value {
@@ -274,9 +274,11 @@ native table.getn(t) = real(length(table_in(t, 1, "getn")))
 native table.maxn(t) {
   let from = table_in(t, 1, "maxn")
   let most = real(from.count)
-  for i in 0 .. from.keys.room {
-    let k = from.keys[i]
-    if k is Number { if k > most and not (from.values[i] is Nil) { most = k } }
+  let o = from.others
+  if o is none { return most; }
+  for i in 0 .. o.keys.room {
+    let k = o.keys[i]
+    if k is Number { if k > most and not (o.values[i] is Nil) { most = k } }
   }
   most
 }

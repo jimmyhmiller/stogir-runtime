@@ -85,8 +85,9 @@
 ;;; Of each guard of a case: whether it is a known found from the key, or a test that holds wherever
 ;;; the key is the same. Found from the key is what is said only of it, of fixed operands, of what
 ;;; was found before, and of constants, by fields that never change or are settled, and by
-;;; functions that are pure.
-(const FOUND 3)                  ; as engine/site.coil has room for
+;;; functions that are pure. A later `per` is one more key: a word the site has too, and what is found
+;;; from there on is said of that as well.
+(const FOUND 8)                  ; as engine/site.coil has room for
 (defstruct Keyed [(keyed bool) (found (ArrayList bool)) (held (ArrayList bool))])
 (defn keyed-of [(m (ptr Model)) (o Operation) (c Node)] (-> Keyed)
   (let [(mut out) (Keyed :keyed false :found (list [bool]) :held (list [bool])) (mut names) (list [String]) (mut count) 0]
@@ -99,7 +100,9 @@
               held (and after (not (or (tree/tag? g "known") (tree/tag? g "per")))
                         (if (tree/tag? g "is") (has? names (tree/text (tree/child g 0))) (determined? m (tree/child g 0) names)))]
           (when (tree/tag? g "per")
-            (when after (tree/fail g "a case has one per"))
+            (when after
+              (set! count (+ count 1))
+              (when (> count FOUND) (tree/fail g (format (expansion-allocator) "a site remembers {} things found from a key, and this is one more" FOUND))))
             (set! (.keyed out) true)
             (push! (mut names) (tree/name-of g)))
           (when found
@@ -179,32 +182,37 @@
 ;;; Where `found` is not empty, that is what the case gives, and not its body.
 (defn done-case [(s (mut Scope)) (o Operation) (k i64) (found String)] (-> String)
   (let [a (expansion-allocator) c (get (.cases o) k) keyed (keyed-of (.m s) o c) (mut out) (StringBuilder::new a) (mut open) 0
-        (mut key) "" (mut words) (list [String]) (mut what) 0 (mut whats) 0]
+        (mut key) "" (mut words) (list [String]) (mut what) 0 (mut whats) 0 (mut keys) 0]
     (for [i (range 0 (tree/count-of (tree/child c 0)))]
       (let [g (tree/child (tree/child c 0) i)]
         (if (or (tree/tag? g "known") (tree/tag? g "per"))
             (let [x (run/made! (mut s) (tree/child g 1)) code (run/declare! (mut s) (tree/name-of g) (.type x))]
               (format! (mut out) "(let [(mut {}) {}] " code (.code x))
-              (when (tree/tag? g "per") (set! key (word-of g (.type x) code)) (set! what (what-of (.type x))))
-              (when (get (.found keyed) i)
+              (when (tree/tag? g "per") (set! keys (+ keys 1)))
+              (when (and (tree/tag? g "per") (= keys 1)) (set! key (word-of g (.type x) code)) (set! what (what-of (.type x))))
+              (when (or (get (.found keyed) i) (and (tree/tag? g "per") (> keys 1)))
                 (set! whats (| whats (<< (what-of (.type x)) (* 2 (+ 1 (len words))))))
                 (push! (mut words) (word-of g (.type x) code))))
             (let [test (guard! (mut s) g)]
               (if (and (get (.held keyed) i) (= found ""))
                   ; A test of the key alone that fails says that the case never fits for it.
-                  (do (format! (mut out) "(if (not {}) (site/remember! site {} {} {} false 0 0 0) (do " test k key what) (set! open (+ open 1)))
+                  (do (format! (mut out) "(if (not {}) (site/remember! site {} {} {} {} {}) (do " test k key (| what whats) (- 0 keys) (found-text words)) (set! open (+ open 1)))
                   (format! (mut out) "(when {} " test))))
         (set! open (+ open 1))))
     (if (!= found "") (format! (mut out) "(return-from :whole {})" (if (raises? c) "-1" found))
         (let [x (do (run/tails! (mut (.tails s)) (tree/child c 1)) (run/made! (mut s) (tree/child c 1)))]
           (format! (mut out) "(site/taken! site {}) " k)
           (when (.keyed keyed)
-            (format! (mut out) "(site/remember! site {} {} {} true" k key (| what whats))
-            (for [i (range 0 FOUND)] (format! (mut out) " {}" (if (< i (len words)) (get words i) "0")))
-            (push-str! (mut out) ") "))
+            (format! (mut out) "(site/remember! site {} {} {} 1 {}) " k key (| what whats) (found-text words)))
           (format! (mut out) "(return-from :whole {})" (gives s (tree/child c 1) x))))
     (for [_ (range 0 open)] (push-str! (mut out) ")"))
     (finish! (mut out))))
+
+;;; The words found so far, with 0 for each there might be besides.
+(defn found-text [(words (ArrayList String))] (-> String)
+  (let [(mut out) (StringBuilder::new (expansion-allocator))]
+    (for [i (range 0 FOUND)] (format! (mut out) " {}" (if (< i (len words)) (get words i) "0")))
+    (format (expansion-allocator) "[{}]" (finish! (mut out)))))
 
 ;;; Whether what a case does is to end the program with an error.
 (defn raises? [(c Node)] (-> bool) (tree/tag? (run/inner (tree/child c 1)) "raise"))
@@ -229,7 +237,7 @@
 ;;; to `missed`, as no later case may be tried before what this one finds is known.
 (defn built-case! [(to (mut Out)) (m (ptr Model)) (o Operation) (k i64)] (-> void)
   (let [a (expansion-allocator) c (get (.cases o) k) body (tree/child c 1) (mut refused) false (mut s) (declared m o run/BUILT)
-        keyed (keyed-of m o c) (mut out) (StringBuilder::new a) (mut open) 0 (mut words) 0 (mut given-up) false (mut allocates) false]
+        keyed (keyed-of m o c) (mut out) (StringBuilder::new a) (mut open) 0 (mut words) 0 (mut keys) 0 (mut given-up) false (mut allocates) false]
     (set! (.refused s) (p/cast (ptr bool) (mut refused)))
     (set! (.allocates s) (p/cast (ptr bool) (mut allocates)))
     ; Each operand is given as a value, or as what compiled code knows it to be already.
@@ -259,10 +267,13 @@
                   (do (format! (mut out) " (let [{} {}]" code (.code x))
                       (run/remember! (mut s) x code)
                       (when (tree/tag? g "per")
-                        (format! (mut out) " (if (site/none? found) (build/leave! b missed) (build/need! b (build/keyed? b {} (site/key-of found)) missed))" code)
-                        (push-str! (mut out) " (when (not (site/fits? found)) (build/leave! b otherwise))")
-                        ; Where the guard holds, it is the key, which is known as the code is made.
-                        (format! (mut out) " (let [{} (if (site/none? found) {} {})]" code code (from-word g (.type x) "(site/key-of found)"))
+                        (set! keys (+ keys 1))
+                        (let [word (if (= keys 1) "(site/key-of found)" (format a "(site/found found {})" words))]
+                          (when (> keys 1) (set! words (+ words 1)))
+                          (format! (mut out) " (if (site/none? found) (build/leave! b missed) (build/need! b (build/keyed? b {} {}) missed))" code word)
+                          (format! (mut out) " (when (not (site/goes-on? found {})) (build/leave! b otherwise))" keys)
+                          ; Where the guard holds, it is the key, which is known as the code is made.
+                          (format! (mut out) " (let [{} (if (site/none? found) {} {})]" code code (from-word g (.type x) word)))
                         (set! open (+ open 1)))
                       (set! open (+ open 1)))))
           :else

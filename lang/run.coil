@@ -685,7 +685,10 @@
                   :else
                     (let [x (made! (mut s) value)]
                       (if (types/same? (.type x) (nothing))
-                          (do (done-only s g "none in a new object") (format! (mut out) "g-{} (build/word-of b 0) " (.name f)))
+                          (if (= (.code x) "")
+                              (do (format! (mut out) "g-{} (build/word-of b {}) " (.name f) (if (types/reference? (.type f)) "0" "heap/ABSENT"))
+                                  (format! (mut stores) " (build/store b {} g-{})" place (.name f)))
+                              (do (done-only s g "nothing in a new object") (format! (mut out) "g-{} (build/word-of b 0) " (.name f))))
                           (do (format! (mut out) "g-{} {} " (.name f) (fit s value x (.type f)))
                               (format! (mut stores) " (build/store b {} g-{})" place (.name f)))))))))
           (when (!= times 1) (tree/fail n (format a "{} is to be given once" (.name f))))))

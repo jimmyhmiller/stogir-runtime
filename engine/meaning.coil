@@ -402,6 +402,14 @@
                      (part-fits? (get (.parts p) 0) kid (mut b))
                      (fits? (.parts p) (slice kids) (mut b)))))
         :else (panic "a pattern of no kind")))
+;;; How many of the nodes fit one of the patterns.
+(defn count-of [(kids (ArrayList Node)) (shapes (slice Pattern))] (-> i64)
+  (let [(mut n) 0]
+    (for [k kids]
+      (let [(mut is) false (mut own) (bindings)]
+        (for [x shapes] (when (not is) (set! is (part-fits? x k (mut own)))))
+        (when is (set! n (+ n 1)))))
+    n))
 (defn no-meaning [(at Node) (tag String)] (-> i64)
   (panic "line {}: no meaning of a {} fits it" (line at) tag))
 (defn names [(xs (slice String))] (-> (slice String)) xs)

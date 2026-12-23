@@ -120,6 +120,14 @@
         (tree/tag? n "global") (global-word! (mut g) n)
         (tree/tag? n "nil") "meaning-nil"
         (tree/tag? n "whole") (tree/text n)
+        (tree/tag? n "count")
+          (let [name (tree/text (tree/child n 1)) (mut out) (StringBuilder::new (expansion-allocator)) (mut known) false]
+            (for [s (.shapes g)]
+              (when (= (tree/name-of s) name)
+                (set! known true)
+                (for [i (range 1 (tree/count-of s))] (format! (mut out) " {}" (pattern! (mut g) (tree/child s i))))))
+            (when (not known) (tree/fail n "there is no shape of this name"))
+            (format (expansion-allocator) "(meaning/count-of {} [{}])" (all-of g (tree/child n 0)) (finish! (mut out))))
         (and (tree/tag? n "child") (whole-part? g (tree/text (tree/child n 0))))
           (match (part-named g (tree/text (tree/child n 0))) (Some [p] (.code p)) (None [] ""))
         :else (tree/fail n "a fixed operand is given a name, a global or a whole number")))

@@ -19,11 +19,12 @@ Shape   = @shape('shape' Name '=' Node ('|' Node)*);
 Node = @node(Name '(' (Part (',' Part)*)? ')');
 Part = @some('_' '...') | @all(Name '...') | @text(Quoted) | @any('_' !Word) | Node | @shaped(Name ':' Name) | @one(Name);
 
+# `count(NAME of SHAPE)`: how many of many nodes are of a shape.
 # ---- what it does ----------------------------------------------------------------------
 Expr "what it means" = @parameter('parameter') | Block | If | Return | Loop | Break | Refuse | Declare | Let | Scope | Closure | Variable | Constant | Natives | Each
      | @truth('truth' '(' Expr ')') | @symbol('name' Name) | @symbol('name' String) | @global('global' Name)
      | @true('true') | @false('false') | @nil('nil')
-     | @whole([0-9]+) !Word Space | @do(Name '(' (Argument (',' Argument)*)? ')') | @child(Name);
+     | @count('count' '(' Name 'of' Name ')') | @whole([0-9]+) !Word Space | @do(Name '(' (Argument (',' Argument)*)? ')') | @child(Name);
 Argument = @spread(Name '...') | Expr;
 Block    = '{' @block((Step ';'?)*) '}';
 Step     = @spread(Name '...') | Expr;

@@ -10,6 +10,7 @@ use "strings.rt"
 use "patterns.rt"
 use "format.rt"
 use "../std/given.rt"
+use "../std/shapes.rt"
 grammar "lua.syntax"
 meaning "meaning.rt"
 # An error is at the token there; after the first, nothing more is said.

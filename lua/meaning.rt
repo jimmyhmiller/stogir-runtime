@@ -4,6 +4,9 @@
 through or, and, binary, concat, power, chain
 # What may be any number of values.
 shape Multiple = chain(_, _..., args(_...)) | chain(_, _..., method(_...)) | rest(_)
+# What is written in a table: the next item, or what has a name.
+shape Item     = item(_)
+shape Field    = named(_, _)
 shape Varying  = body(params(_..., variable(_)), _)
 
 eval program(all...) = {
@@ -19,8 +22,9 @@ eval more(k) = { refuse "cannot use '...' outside a vararg function" at k unless
 # What is before the last part of a chain is called with what is in that.
 eval called(first, most..., args(all..., last: Multiple))      = CallMany(chain(first, most...), all..., many(last))
 eval called(first, most..., args(all...))                      = Call(chain(first, most...), all...)
-eval called(first, most..., method(n, args(all..., last: Multiple))) = InvokeMany(chain(first, most...), name n, all..., many(last))
-eval called(first, most..., method(n, args(all...)))           = Invoke(chain(first, most...), name n, all...)
+# A method is a function that is in what is before it, or where its metatable says, given that first.
+eval called(first, most..., method(n, args(all..., last: Multiple))) = { let o = chain(first, most...); let f = GetField(o, name n); CallMany(f, o, all..., many(last)) }
+eval called(first, most..., method(n, args(all...)))           = { let o = chain(first, most...); let f = GetField(o, name n); Call(f, o, all...) }
 eval every(all..., last: Multiple) = Gather(all..., many(last))
 eval every(all...)                 = Pack(all...)
 
@@ -155,10 +159,10 @@ eval paren(e)          = e
 eval lambda(f: Varying) = closure f of "?" as varying
 eval lambda(f)         = closure f of "?" as function
 
-eval table(all..., item(last: Multiple)) = { let made = Table(0, 0); all...; Items(made, many(last)); Made(made) }
-eval table(all...)     = { let made = Table(0, 0); all...; Made(made) }
+eval table(all..., item(last: Multiple)) = { let made = Table(count(all of Item), count(all of Field)); all...; Items(made, many(last)); Made(made) }
+eval table(all...)     = { let made = Table(count(all of Item), count(all of Field)); all...; Made(made) }
 eval pair(k, v)        = Pair(made, k, v)
-eval named(name(n), v) = Pair(made, name n, v)
+eval named(name(n), v) = SetField(made, name n, v)
 eval item(v)           = Item(made, v)
 
 # ---- functions and calls ------------------------------------------------------------------------------------------
