@@ -1,0 +1,15 @@
+// What better code takes for a number is one whichever way it is come to: where a way it cannot
+// know of gives a text, the code does not take it for a number.
+fun give(i) { if (i < 900) return i; return "t"; }
+fun run(n) {
+  var x = 0;
+  var y = 0.5;
+  for (var i = 0; i < n; i = i + 1) {
+    if (i < 800) x = x + y; else x = give(i);
+    y = y * 1;
+  }
+  return x;
+}
+print run(500); // expect: 250
+print run(850); // expect: 849
+print run(1000); // expect: t

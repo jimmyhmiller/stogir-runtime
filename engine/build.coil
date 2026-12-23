@@ -106,6 +106,8 @@
         (and (= kind REFERENCE) (= (.kind a) VALUE)) (object b a)
         ; A fixed operand that is a whole number is given as its word.
         (and (= kind INT) (= (.kind a) VALUE)) (x INT (.v a))
+        ; A number or a truth stays what it is known to be, which the tests of a value take.
+        (and (= kind VALUE) (or (= (.kind a) FLOAT) (= (.kind a) TRUTH))) a
         (= kind VALUE) (as-value b a (.yes b) (.no b))
         :else (panic "an operand is given as what it cannot be")))
 (defn as-kind [(b (ptr Builder)) (a X) (_ i64)] (-> X) (object b a))

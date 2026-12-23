@@ -69,7 +69,8 @@
 
 (defstruct Compile [(b (ptr build/Builder)) (c (ptr Compiler)) (f ir/Function) (places (ArrayList u32)) (blocks (ArrayList u32)) (level i64)
                     (owner i64) (words u32) (live (ArrayList u64)) (width i64) (until i64)
-                    (known (ArrayList build/X)) (knows (ArrayList bool)) (since (ArrayList i64)) (preds (ArrayList i64))])
+                    (known (ArrayList build/X)) (knows (ArrayList bool)) (since (ArrayList i64)) (preds (ArrayList i64))
+                    (numbers (ArrayList u64)) (pc i64)])
 ;;; Whether operand `j` of operation `operation` is fixed: a word in the instruction.
 (defn fixed? [(k (ptr Compile)) (operation i64) (j i64)] (-> bool) (let [is (.fixed (.language (.c k)))] (is operation j)))
 (defn use [(k (ptr Compile)) (place i64)] (-> u32) (cir/use-var! (.f (.b k)) (get (.places k) place)))
@@ -89,7 +90,9 @@
     (set! (field k knows) place true)
     (set! (field k since) place (.calls (.b k)))))
 (defn use-x [(k (ptr Compile)) (place i64)] (-> build/X)
-  (if (and (get (.knows k) place) (= (get (.since k) place) (.calls (.b k)))) (get (.known k) place) (build/x build/VALUE (use k place))))
+  (cond (and (get (.knows k) place) (= (get (.since k) place) (.calls (.b k)))) (get (.known k) place)
+        (number? k (.pc k) place) (build/as-number (.b k) (build/x build/VALUE (use k place)))
+        :else (build/x build/VALUE (use k place))))
 (defn forget! [(k (ptr Compile))] (-> void) (for [i (range 0 (len (.knows k)))] (set! (field k knows) i false)))
 
 ;;; Operation `i` in the runtime: its operands in words on the stack.
@@ -133,6 +136,42 @@
       (= o ir/RETURN) (do (deeper! k -1) (cir/ret1! f (use k (.a i))))
       :else (panic "{}: instruction {} is of no kind" (.name (.f k)) pc))
     (not (or (= o ir/BRANCH) (or (= o ir/JUMP) (= o ir/RETURN))))))
+
+;;; ---- what is a number where ------------------------------------------------------------------------
+;;; Of each instruction, the places that hold a number whichever way it is come to: what a constant
+;;; that is one is put in, and what an operation gives that gives a number wherever it gives
+;;; anything (language `number`), as better code has it that leaves where it misses. From where the
+;;; code is entered, nothing is known.
+(defn numbers! [(k (ptr Compile)) (entry i64) (first i64) (last i64)] (-> void)
+  (let [g (.f k) n (ir/here g) w (.width k) number (.number (.language (.c k))) (mut changed) true
+        (mut seen) (ArrayList::new [bool] (malloc-allocator))]
+    (for [_ (range 0 (* n w))] (push! (field k numbers) (: 0xffffffffffffffff u64)))
+    (for [_ (range 0 n)] (push! (mut seen) false))
+    (for [j (range 0 w)] (set! (field k numbers) (+ (* entry w) j) (: 0 u64)))
+    (set! (mut seen) entry true)
+    (while changed
+      (set! changed false)
+      (for [pc (range first (+ last 1))]
+        (when (get seen pc)
+          (let [i (get (.code g) pc) o (.op i) (mut x) (ArrayList::new [u64] (malloc-allocator))]
+            (for [j (range 0 w)] (push! (mut x) (get (.numbers k) (+ (* pc w) j))))
+            (cond (= o ir/CONSTANT) (if (heap/number? (.word i)) (set-bit! (mut x) (.to i)) (unset! (mut x) (.to i)))
+                  (= o ir/MOVE) (if (bit? x (.a i)) (set-bit! (mut x) (.to i)) (unset! (mut x) (.to i)))
+                  (= o ir/OPERATE) (if (number (.a i) (.site i)) (set-bit! (mut x) (.to i)) (unset! (mut x) (.to i)))
+                  :else (do))
+            (for [to (targets i pc)]
+              (when (and (>= to first) (<= to last))
+                (for [j (range 0 w)]
+                  (let [at (+ (* to w) j) was (get (.numbers k) at) now (if (get seen to) (& was (get x j)) (get x j))]
+                    (when (or (not (get seen to)) (!= now was)) (set! changed true) (set! (field k numbers) at now))))
+                (set! (mut seen) to true)))
+            (free! (mut x))))))
+    (free! (mut seen))))
+(defn bit? [(x (ArrayList u64)) (place i64)] (-> bool)
+  (!= (& (get x (/ place 64)) (<< (: 1 u64) (cast u64 (% place 64)))) (: 0 u64)))
+(defn number? [(k (ptr Compile)) (pc i64) (place i64)] (-> bool)
+  (and (> (len (.numbers k)) 0)
+       (!= (& (get (.numbers k) (+ (* pc (.width k)) (/ place 64))) (<< (: 1 u64) (cast u64 (% place 64)))) (: 0 u64))))
 
 ;;; ---- what is wanted where ---------------------------------------------------------------------------
 ;;; Of each instruction, the places whose values may be read from there on before they are made
@@ -244,7 +283,7 @@
         (mut k) (Compile :b (p/cast (ptr build/Builder) (mut builder)) :c c :f g :places (ArrayList::new [u32] heap)
                          :blocks (ArrayList::new [u32] heap) :level level :owner owner :words (: 0 u32)
                          :live (ArrayList::new [u64] heap) :width (/ (+ (.places g) 63) 64) :until until
-                         :known (ArrayList::new [build/X] heap) :knows (ArrayList::new [bool] heap) :since (ArrayList::new [i64] heap) :preds (ArrayList::new [i64] heap))
+                         :known (ArrayList::new [build/X] heap) :knows (ArrayList::new [bool] heap) :since (ArrayList::new [i64] heap) :numbers (ArrayList::new [u64] heap) :pc 0 :preds (ArrayList::new [i64] heap))
         kp (p/cast (ptr Compile) (mut k))]
     (cir/reset! f (.name g))
     (build/at! (.b k) (build/block! (.b k)))
@@ -266,6 +305,7 @@
       (cir/br! f (get (.blocks k) entry))
       ; Where the code goes from the loop, it leaves; and so may better code anywhere.
       (when (or (>= until 0) (and (= level BETTER) (!= owner 0))) (liveness! kp))
+      (when (and (= level BETTER) (!= owner 0)) (numbers! kp entry first last))
       (for [_ (range 0 (ir/here g))] (push! (mut (.preds k)) 0))
       (set! (mut (.preds k)) entry 1)
       (for [pc (range first (+ last 1))]
@@ -276,6 +316,7 @@
       (for [pc (range first (+ last 1))]
         (build/at! (.b k) (get (.blocks k) pc))
         (set! (.now (.b k)) pc)
+        (set! (.pc k) pc)
         ; What is known of the places goes on only from the instruction before, the one way here.
         (when (not (and (> pc first) (= (get (.preds k) pc) 1) (follows? (get (.code g) (- pc 1))))) (forget! kp))
         (when (instruction! kp pc) (cir/br! f (get (.blocks k) (+ pc 1))))))
@@ -290,6 +331,7 @@
       (free! (mut (.known k)))
       (free! (mut (.knows k)))
       (free! (mut (.since k)))
+      (free! (mut (.numbers k)))
       (free! (mut (.preds k)))
       (Made :code made :sites sites))))
 

@@ -10,6 +10,8 @@
    (operate (fnptr (cc/NativeCc::C) [u64 i64 (ptr i64) (ptr i64) i64] i64))
    ; The same in compiled code, for what the site remembers; to the block given where the runtime is to do it.
    (build-operation (fnptr (cc/NativeCc::C) [(ptr build/Builder) i64 (ptr build/X) i64 (ptr i64) u32] build/X))
+   ; Whether what that makes gives a number wherever it gives anything, for what the site remembers.
+   (number (fnptr (cc/NativeCc::C) [i64 (ptr i64)] bool))
    ; Whether a value is what the language takes for true: at once, and in compiled code.
    (truth (fnptr (cc/NativeCc::C) [i64] bool))
    (build-truth (fnptr (cc/NativeCc::C) [(ptr build/Builder) build/X] build/X))
