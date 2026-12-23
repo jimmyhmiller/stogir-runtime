@@ -7,7 +7,7 @@ comment Comment;
 
 File = Space @file(Item*) !.;
 Item "a declaration" = Language | Use | Grammar | Recover | Tokens | Errors | Limit | Bytecode
-     | Behind | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives | Functions
+     | Behind | Spelled | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives | Functions
      | Kept | Fibers | Raises | Uncaught | Throws;
 
 # ---- the language as a whole ------------------------------------------------------
@@ -23,6 +23,8 @@ Tokens   = @tokens('tokens' Name);
 # This rule of the grammar looks behind: it matches, taking nothing, where it does so somewhere in the space
 # passed just before.
 Behind   = @behind('behind' Name);
+# A name of the program that has a backslash in it is what this function makes of it (from its bytes, bytes).
+Spelled  = @spelled('spelled' Name);
 # What a program that is refused, or that fails as it runs, says: of a part of it (`token`), of its
 # end, or of none, for those messages; and then of each function it is in, the outermost the script.
 # The status it ends with, if it is refused or if it fails.

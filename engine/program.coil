@@ -251,7 +251,12 @@
           (let [i (get (.code (.function c)) pc)]
             (eprint "{} line {} op {} to {} a {} b {} word {} args" pc (.line i) (.op i) (.to i) (.a i) (.b i) (.word i))
             (for [x (.args i)] (eprint " {}" x))
-            (eprintln " handler {}" (.handler i))))))
+            (eprintln " handler {}" (.handler i))))
+        ; And its instructions, as a disassembler takes them.
+        (let [code (.code (load m))]
+          (eprint "machine")
+          (for [k (range 0 (/ (.size code) 4))] (eprint " {}" (cast i64 (load (p/index (p/cast (ptr u32) (.at code)) k)))))
+          (eprintln ""))))
     (frames/made! (field m code) word (.sites (load m)) (.chains (load m)))
     m))
 (defn compiled! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (words (ptr i64))] (-> i64)

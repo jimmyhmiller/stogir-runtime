@@ -115,7 +115,7 @@
     (match (part-named g name)
       (Some [p] (cond (!= (.code p) "") (.code p)
                       (.all p) (tree/fail n "this names many parts; a name is one")
-                      :else (format (expansion-allocator) "(meaning/text {})" (.node p))))
+                      :else (format (expansion-allocator) "(meaning/name-text {})" (.node p))))
       (None [] (tree/fail n "no part of the node is called this")))))
 ;;; `name X`: the word of the name of the program that X says.
 (defn symbol-word! [(g (mut Gen)) (n Node)] (-> String)
@@ -469,7 +469,7 @@
     (for [item (tree/children root)] (when (tree/tag? item "once") (for [t (tree/children item)] (tag-once! (mut all) (tree/text t)) (format! (mut once) " {}" (quoted (tree/text t))))))
     (for [item (tree/children root)] (when (tree/tag? item "through") (for [t (tree/children item)] (do (tag-once! (mut all) (tree/text t)) (when (only-its-part? evals (tree/text t)) (format! (mut cut) " {}" (quoted (tree/text t))))))))
     (for [t all] (format! (mut said) " {}" (quoted t)))
-    (format! (mut out) "(def meaning-kept (var-static meaning/Tables (zeroed meaning/Tables)))\n(defn meaning-tables [] (-> (ptr meaning/Tables))\n  (let [t (load (field meaning-kept cell))]\n    (when (not (.made t))\n      (meaning/tables! t [{}] {} {} {} GRAMMAR {})" (finish! (mut said)) (names-of (finish! (mut through))) (names-of (finish! (mut cut))) (names-of (finish! (mut once))) recovery)
+    (format! (mut out) "(def meaning-kept (var-static meaning/Tables (zeroed meaning/Tables)))\n(defn meaning-tables [] (-> (ptr meaning/Tables))\n  (let [t (load (field meaning-kept cell))]\n    (when (not (.made t))\n      (meaning/tables! t [{}] {} {} {} GRAMMAR {})\n      (meaning-spelled!)" (finish! (mut said)) (names-of (finish! (mut through))) (names-of (finish! (mut cut))) (names-of (finish! (mut once))) recovery)
     (for [l lists] (format! (mut out) "\n      (meaning/list! t {})" l))
     (push-str! (mut out) ")\n    t))\n"))
     (finish! (mut out))))

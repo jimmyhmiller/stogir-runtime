@@ -87,6 +87,16 @@
   (let [span (.span (get (.nodes (.tree (.source n))) (.id n))) all (.text (.source n)) (mut hi) (.hi span)]
     (while (and (> hi (.lo span)) (<= (get all (- hi 1)) #\space)) (set! hi (- hi 1)))
     (parse/piece all (.lo span) hi)))
+;;; What a name of the program is, however it is written there (`spelled`).
+(defstruct Spelling [(by (fnptr (cc/NativeCc::C) [(ptr heap/Bytes)] void)) (said bool)])
+(def the-spelling (var-static Spelling (zeroed Spelling)))
+(defn spelled! [(by (fnptr (cc/NativeCc::C) [(ptr heap/Bytes)] void))] (-> void)
+  (let [s (field the-spelling cell)] (set! (.by s) by) (set! (.said s) true)))
+(defn name-text [(n Node)] (-> String)
+  (let [t (text n) s (load (field the-spelling cell)) (mut written) true]
+    (when (.said s) (for [x (cast (slice u8) t)] (when (= x (: 92 u8)) (set! written false))))
+    (if written t
+        (let [(mut b) (text/of t) by (.by s)] (by (p/cast (ptr heap/Bytes) (mut b))) (text/as-string (kept b))))))
 ;;; The line a node ends on: where what it is of is done, after its parts.
 (defn line [(n Node)] (-> i64)
   (let [span (.span (get (.nodes (.tree (.source n))) (.id n))) all (.text (.source n)) (mut hi) (.hi span)]

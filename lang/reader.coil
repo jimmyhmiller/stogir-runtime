@@ -217,6 +217,10 @@
     (when (>= (model/function-named m "global") 0)
       (push-str! (mut out) "(defn make-global :cc (cc/NativeCc::C) [(t heap/Bytes)] (-> i64) (heap/value (fn-global (heap/object (symbols/named (fnptr-of make-symbol) t)))))\n")
       (push-str! (mut out) "(defn meaning-global [(t String)] (-> i64) (symbols/named-in (symbols/globals) (fnptr-of make-global) (text/of t)))\n"))
+    (let [(mut spelled) ""]
+      (for [f files] (for [r (tree/children f)] (when (tree/tag? r "spelled") (set! spelled (tree/text (tree/child r 0))) (when (< (model/function-named m spelled) 0) (tree/fail r "there is no function of this name")))))
+      (if (= spelled "") (push-str! (mut out) "(defn meaning-spelled! [] (-> void))\n")
+          (format! (mut out) "(defn spelled-name :cc (cc/NativeCc::C) [(t (ptr heap/Bytes))] (-> void) (store! t (fn-{} (load t))))\n(defn meaning-spelled! [] (-> void) (meaning/spelled! (fnptr-of spelled-name)))\n" spelled)))
     (push-str! (mut out) "(defn meaning-operations [] (-> meaning/Operations)\n  (meaning/Operations :closure operation-Closure :capture operation-Capture :cell operation-Cell :captured operation-Captured :get-cell operation-GetCell :set-cell operation-SetCell :yes YES :no NO :nil meaning-nil :function (fnptr-of make-function)))\n")
     (push-str! (mut out) (meanings/meanings-text m path from (recovery-text files item)))
     (push-str! (mut out) (errors-text files item))
