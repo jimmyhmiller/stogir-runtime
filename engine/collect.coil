@@ -85,7 +85,7 @@
     (free! (mut vs)))
   (for [a (frames/activations)]
     (when (not (.compiled a))
-      (for [k (range 0 (.count a))] (heap/visit-value! (p/index (.words a) k)))))
+      (let [h (.here a)] (for [k (range 0 (.count h))] (heap/visit-value! (p/index (.words h) k))))))
   (let [given (program/given-now)] (for [i (range 0 (len given))] (heap/visit-value! (p/index (data given) i))))
   (heap/visit-holds!))
 ;;; The fiber that runs, and those that sent to it, on to what ran before any.

@@ -260,6 +260,9 @@
       (= t "post") (post! (mut s) n)
       (= t "enter") (enter! (mut s) n)
       (= t "symbol") (symbol! s n)
+      (= t "file")
+        (do (done-only s n "the text of a file")
+            (made (format a "(text/of \"{}\")" (tree/escaped (tree/load-text (tree/beside (.path (.file n)) (tree/raw (tree/child n 0))) (.path (.file n))))) (Type::Bytes)))
       (= t "nativevalue")
         (let [k (model/native-number (load (.m s)) (tree/raw (tree/child n 0)))]
           (done-only s n "a native function")
@@ -318,6 +321,7 @@
           (or (types/same? (.type x) (Type::Int)) (types/same? (.type x) (Type::Float)))
             (do (when (and (types/same? (.type x) (Type::Float)) (or (= how "&") (or (= how "^") (or (= how "<<") (= how ">>")))))
                   (tree/fail (get parts i) "this is of whole numbers only"))
+                (when (and (types/same? (.type x) (Type::Int)) (or (= how "/") (= how "%"))) (done-only s (get parts i) "a division of whole numbers, which may be by 0"))
                 (set! x (made (does s how (both (.code x) (fit s (get parts (+ i 1)) y (.type x)))) (.type x))))
           :else (tree/fail (get parts (- i 1)) (format a "no arithmetic is done on {}" (types/text (load (.m s)) (.type x)))))
         (set! i (+ i 2))))
@@ -492,14 +496,19 @@
         (set! x
           (cond
             (and (tree/tag? part "at") (types/same? (.type x) (Type::Words)))
-              (do (done-only s part "one of the rest") (made (format a "(heap/word-at {} {})" (.code x) (wanted! (mut s) (tree/child part 0) (Type::Int))) (Type::Any)))
+              ; How many there are is known as code is made, and so is each that is said by number.
+              (if (and (built? s) (tree/tag? (inner (tree/child part 0)) "number"))
+                  (made (format a "(build/given-at b {} {})" (.code x) (tree/text (inner (tree/child part 0)))) (Type::Any))
+                  (do (done-only s part "one of the rest") (made (format a "(heap/word-at {} {})" (.code x) (wanted! (mut s) (tree/child part 0) (Type::Int))) (Type::Any))))
             (and (tree/tag? part "at") (types/same? (.type x) (Type::Bytes)))
               (do (done-only s part "a byte of a text") (made (format a "(text/byte {} {})" (.code x) (wanted! (mut s) (tree/child part 0) (Type::Int))) (Type::Int)))
+            (and (tree/tag? part "at") (!= (lane-of x) ""))
+              (made (does s (format a "read-{}" (lane-of x)) (both (.code x) (wanted! (mut s) (tree/child part 0) (Type::Int)))) (types/lane-type (lane-of x)))
             (tree/tag? part "at") (let [e (element! (mut s) x part)] (made (loaded s (.code e)) (.type e)))
             (tree/tag? part "dot")
               (match (.type x)
                 (Type::Many [_] (if (= (tree/name-of part) "room") (made (does s "room" (.code x)) (Type::Int)) (tree/fail part "of a buffer there is only its room")))
-                (Type::Bytes [] (if (= (tree/name-of part) "length") (made (does s "length" (.code x)) (Type::Int)) (tree/fail part "of a text there is only its length")))
+                (Type::Bytes [] (if (types/lane? (tree/name-of part)) (made (.code x) (Type::Lane (tree/name-of part))) (if (= (tree/name-of part) "length") (made (does s "length" (.code x)) (Type::Int)) (tree/fail part "of a text there is its length, and its bytes as numbers of a sort (u8, i8, u16, i16, u32, i32, f32, f64)"))))
                 (Type::Words [] (if (= (tree/name-of part) "count") (made (does s "count" (.code x)) (Type::Int)) (tree/fail part "of the rest there is only its count")))
                 (_ (let [p (place! (mut s) x n part)] (if (.still p) (still-read s (loaded s (.code p)) (.type p)) (made (loaded s (.code p)) (.type p))))))
             ; A native function that is known as the code is made may be built in place (cases.coil `native-built!`).
@@ -766,7 +775,7 @@
           (when (runs? (.m s) part) (set! after true)))))))
 (defn plain? [(m (ptr Model)) (whole Node)] (-> bool)
   (let [n (inner whole) t (tree/tag n)]
-    (cond (or (= t "name") (or (= t "number") (= t "symbol"))) true
+    (cond (or (= t "name") (or (= t "number") (or (= t "symbol") (= t "file")))) true
           (= t "spread") (plain? m (tree/child n 0))
           (= t "template") (= (len (tree/children n)) (if (tree/has? n "chars") 1 0))
           :else false)))
@@ -832,7 +841,7 @@
   (match (.type of)
     (Type::Many [type]
       (let [address (does s "slot" (both (.code of) (wanted! (mut s) (tree/child part 0) (Type::Int))))]
-        (made (cond (types/reference? (load type)) (does s "as-references" address) (types/same? (load type) (Type::Float)) (does s "as-floats" address) :else address) (load type))))
+        (made (cond (types/reference? (load type)) (does s "as-references" address) (types/same? (load type) (Type::Float)) (does s "as-floats" address) (and (built? s) (types/same? (load type) (Type::Int))) (does s "as-wholes" address) :else address) (load type))))
     (_ (tree/fail part "only a buffer has places"))))
 
 (defn call! [(s (mut Scope)) (name Node) (args Node)] (-> Made)
@@ -1150,6 +1159,7 @@
     (push-str! (mut out) ")")
     (made (if (and (= (.code last) "") (= (len steps) 1) (= open 0) (tree/tag? (get steps 0) "name")) "" (finish! (mut out))) (.type last))))
 
+(defn lane-of [(x Made)] (-> String) (match (.type x) (Type::Lane [sort] sort) (_ "")))
 (defn set-step! [(s (mut Scope)) (n Node)] (-> String)
   (let [a (expansion-allocator) target (inner (tree/child n 0)) value (tree/child n 1)]
     (if (tree/tag? target "name")
@@ -1159,11 +1169,18 @@
           (format a "(set! {} {})" (.code x) (wanted! (mut s) value (.held x))))
         (let [parts (tree/children target) last (get parts (- (len parts) 1)) (mut x) (made! (mut s) (get parts 0))]
           (for [i (range 1 (- (len parts) 1))]
-            (let [part (get parts i) p (if (tree/tag? part "at") (element! (mut s) x part) (place! (mut s) x target part))]
-              (set! x (made (loaded s (.code p)) (.type p)))))
+            (let [part (get parts i)]
+              (if (and (types/same? (.type x) (Type::Bytes)) (and (tree/tag? part "dot") (types/lane? (tree/name-of part))))
+                  (set! x (made (.code x) (Type::Lane (tree/name-of part))))
+            (let [p (if (tree/tag? part "at") (element! (mut s) x part) (place! (mut s) x target part))]
+              (set! x (made (loaded s (.code p)) (.type p)))))))
           (when (and (not (built? s)) (any-runs? (.m s) target)) (tree/fail target "this may run the program, and nothing holds what is before it meanwhile: give it a name first (let)"))
           (when (and (not (built? s)) (runs? (.m s) value)) (tree/fail value "this may run the program, which may change where it is to be put: give it a name first (let)"))
           ; Done at once, what it is put into has a name, as it is said to be written to after (heap `wrote!`).
+          (if (and (tree/tag? last "at") (!= (lane-of x) ""))
+              (let [at (wanted! (mut s) (tree/child last 0) (Type::Int)) y (wanted! (mut s) value (types/lane-type (lane-of x)))]
+                (flag! (.wrote s))
+                (does s (format a "write-{}" (lane-of x)) (format a "{} {} {}" (.code x) at y)))
           (let [into (format a "into-{}" (.id n)) owner x]
             (when (and (not (built? s)) (tree/tag? last "dot")) (set! x (made into (Type::Object (object-number (.type x))))))
             (when (and (not (built? s)) (tree/tag? last "at")) (set! x (made into (.type x))))
@@ -1178,7 +1195,7 @@
                     (cond (= (types/collected (.type p)) "heap/PLAIN") ""
                           (tree/tag? last "dot") (format a " (heap/wrote! {})" into)
                           (types/same? (.type p) (Type::Int)) ""
-                          :else (format a " (heap/wrote-block! {} {})" into (types/collected (.type owner))))))))))))
+                          :else (format a " (heap/wrote-block! {} {})" into (types/collected (.type owner)))))))))))))
 ;;; Only a field that says so changes.
 (defn changes [(s Scope) (of Made) (name Node)] (-> void)
   (let [m (load (.m s)) k (object-number (.type of))]

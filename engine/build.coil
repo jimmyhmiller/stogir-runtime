@@ -261,6 +261,8 @@
               (= k FLOAT) (float b (heap/number w))
               (= k INT) (fixed INT (const! b w) w)
               :else (word-of b w)))
+    (= (.kind place) TRUTH)
+      (let [v (cir/load-mem! (.f b) cop/T-I64 (.v place) (.offset place) 1 false)] (cir/keeps! (.f b) v (.memory place)) (x TRUTH v))
     :else
       (tracked! b (x (.kind place) (load-word b (if (= (.kind place) FLOAT) cop/T-F64 cop/T-I64) (.v place) (.offset place) (.memory place))))))
 ;;; What a new object is given as it is made: no collector has seen it, so nothing is said of that.
@@ -278,8 +280,17 @@
       (at! b on))))
 (defn put! [(b (ptr Builder)) (place X) (a X)] (-> void)
   (when (= (.kind place) PAIR) (panic "compiled code does not put a buffer into a field yet"))
-  (let [s (cir/store-mem! (.f b) (.v place) (if (= (.kind a) TRUTH) (bits-of b a) (.v a)) (.offset place) 8)] (cir/keeps! (.f b) s (.memory place))))
+  ; A truth is a byte, as the runtime has it; where any value may be, it is the language's.
+  (let [byte (= (.kind place) TRUTH)
+        s (cond byte (cir/store-mem! (.f b) (.v place) (.v (operand b a TRUTH)) (.offset place) 1)
+                (= (.kind a) TRUTH) (cir/store-mem! (.f b) (.v place) (bits-of b a) (.offset place) 8)
+                :else (cir/store-mem! (.f b) (.v place) (.v a) (.offset place) 8))]
+    (cir/keeps! (.f b) s (.memory place))))
 (defn count [(b (ptr Builder)) (w (slice X))] (-> X) (int b (len w)))
+;;; Those from the `i`th on.
+(defn given-from [(w (slice X)) (i i64)] (-> (slice X)) (if (< i (len w)) (slice::new (p/index (data w) i) (- (len w) i)) (slice::new (p/cast (ptr X) 0) 0)))
+;;; One of them, by its number; where there are not so many, none is asked for as the program runs.
+(defn given-at [(b (ptr Builder)) (w (slice X)) (i i64)] (-> X) (if (< i (len w)) (get w i) (word-of b heap/ABSENT)))
 (defn room [(b (ptr Builder)) (pair X)] (-> X) (x INT (load-word b cop/T-I64 (.v pair) (+ (.offset pair) 8) (.memory pair))))
 (defn length [(b (ptr Builder)) (pair X)] (-> X) (room b pair))
 ;;; What is in a buffer is a memory besides that of the field the buffer is in.
@@ -291,6 +302,43 @@
   :holder (.holder place) :guard (.guard place) :what heap/REFERENCES))
 (defn as-floats [(b (ptr Builder)) (place X)] (-> X) (X :kind FLOAT :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0 :of UNKNOWN
   :holder (.holder place) :guard (.guard place) :what heap/PLAINS))
+(defn as-wholes [(b (ptr Builder)) (place X)] (-> X) (X :kind INT :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0 :of UNKNOWN
+  :holder (.holder place) :guard (.guard place) :what heap/PLAINS))
+
+;;; Bytes as numbers of a sort in a row: the `i`th, of so many bytes (1 << shift), read and written.
+(defn lane [(b (ptr Builder)) (pair X) (i X) (shift i64)] (-> u32)
+  (let [at (track! b (load-word b cop/T-I64 (.v pair) (.offset pair) (.memory pair)) DERIVED)]
+    (op b cop/OP-ADD at (if (= shift 0) (.v i) (op b cop/OP-SHL (.v i) (const! b shift))))))
+(defn read-lane [(b (ptr Builder)) (pair X) (i X) (shift i64) (signed bool)] (-> X)
+  (let [f (.f b) at (lane b pair i shift) v (cir/load-mem! f cop/T-I64 at 0 (<< 1 shift) signed)]
+    (cir/keeps! f v (memory-of (+ (.memory pair) 7)))
+    (x INT v)))
+(defn write-lane [(b (ptr Builder)) (pair X) (i X) (shift i64) (v u32)] (-> void)
+  (let [f (.f b) at (lane b pair i shift) s (cir/store-mem! f at v 0 (<< 1 shift))] (cir/keeps! f s (memory-of (+ (.memory pair) 7)))))
+(defn read-u8 [(b (ptr Builder)) (pair X) (i X)] (-> X) (read-lane b pair i 0 false))
+(defn write-u8 [(b (ptr Builder)) (pair X) (i X) (v X)] (-> void) (write-lane b pair i 0 (.v v)))
+(defn read-i8 [(b (ptr Builder)) (pair X) (i X)] (-> X) (read-lane b pair i 0 true))
+(defn write-i8 [(b (ptr Builder)) (pair X) (i X) (v X)] (-> void) (write-lane b pair i 0 (.v v)))
+(defn read-u16 [(b (ptr Builder)) (pair X) (i X)] (-> X) (read-lane b pair i 1 false))
+(defn write-u16 [(b (ptr Builder)) (pair X) (i X) (v X)] (-> void) (write-lane b pair i 1 (.v v)))
+(defn read-i16 [(b (ptr Builder)) (pair X) (i X)] (-> X) (read-lane b pair i 1 true))
+(defn write-i16 [(b (ptr Builder)) (pair X) (i X) (v X)] (-> void) (write-lane b pair i 1 (.v v)))
+(defn read-u32 [(b (ptr Builder)) (pair X) (i X)] (-> X) (read-lane b pair i 2 false))
+(defn write-u32 [(b (ptr Builder)) (pair X) (i X) (v X)] (-> void) (write-lane b pair i 2 (.v v)))
+(defn read-i32 [(b (ptr Builder)) (pair X) (i X)] (-> X) (read-lane b pair i 2 true))
+(defn write-i32 [(b (ptr Builder)) (pair X) (i X) (v X)] (-> void) (write-lane b pair i 2 (.v v)))
+(defn read-f64 [(b (ptr Builder)) (pair X) (i X)] (-> X)
+  (let [f (.f b) v (cir/load-mem! f cop/T-F64 (lane b pair i 3) 0 8 false)] (cir/keeps! f v (memory-of (+ (.memory pair) 7))) (one-nan b v)))
+;;; What bytes say is a number may be any of those that are none, and the words of some are values of other kinds:
+;;; of them all there is one here.
+(defn one-nan [(b (ptr Builder)) (v u32)] (-> X)
+  (let [f (.f b) is (cir/op2! f cop/OP-FCMP cop/T-I64 v v cir/F-OEQ 0)] (x FLOAT (cir/op3! f cop/OP-SELECT cop/T-F64 is v (.v (float b heap/NAN)) 0 0))))
+(defn write-f64 [(b (ptr Builder)) (pair X) (i X) (v X)] (-> void) (write-lane b pair i 3 (.v v)))
+(defn read-f32 [(b (ptr Builder)) (pair X) (i X)] (-> X)
+  (let [f (.f b) v (cir/load-mem! f cop/T-F32 (lane b pair i 2) 0 4 false)]
+    (cir/keeps! f v (memory-of (+ (.memory pair) 7)))
+    (one-nan b (cir/op1! f cop/OP-FPEXT cop/T-F64 v 0 0))))
+(defn write-f32 [(b (ptr Builder)) (pair X) (i X) (v X)] (-> void) (write-lane b pair i 2 (cir/op1! (.f b) cop/OP-FPTRUNC cop/T-F32 (.v v) 0 0)))
 
 ;;; Whether a test is known, as the code is made, to hold always, or never.
 (defn always? [(t X)] (-> bool) (and (.fixed t) (!= (.word t) 0)))
@@ -327,7 +375,10 @@
 ;;; ---- ways -----------------------------------------------------------------------------------------------
 (defn block! [(b (ptr Builder))] (-> u32) (cir/new-block! (.f b)))
 (defn cold! [(b (ptr Builder))] (-> u32) (let [to (block! b)] (cir/mark-cold! (.f b) to) to))
-(defn at! [(b (ptr Builder)) (to u32)] (-> void) (cir/set-block! (.f b) to))
+;;; What is made next goes to `to`, which every way to it is known of by now: what is read there is then what those ways
+;;; have, and nothing has to be left open for others. Where there may be more, it is `at-open!`.
+(defn at! [(b (ptr Builder)) (to u32)] (-> void) (cir/seal! (.f b) to) (cir/set-block! (.f b) to))
+(defn at-open! [(b (ptr Builder)) (to u32)] (-> void) (cir/set-block! (.f b) to))
 ;;; On if `c` holds, and to `otherwise` if not.
 (defn need! [(b (ptr Builder)) (c X) (otherwise u32)] (-> void)
   (cond
@@ -380,7 +431,7 @@
         (and (= kind REFERENCE) (= (.kind a) VALUE)) (object b a)
         (and (= kind FLOAT) (= (.kind a) VALUE)) (as-number b a)
         (and (= kind TRUTH) (= (.kind a) VALUE)) (compare b cir/P-EQ (.v a) (const! b (.yes b)))
-        :else (panic "what a way gives is not of the kind they meet with")))
+        :else (panic "what a way gives is of kind {}, and they meet with {}" (.kind a) kind)))
 (defn give-of [(b (ptr Builder)) (at u32)] (-> i64)
   (let [(mut k) -1] (for [i (range 0 (len (.gives b)))] (when (= (.to (get (.gives b) i)) at) (set! k i)))
     (when (< k 0) (panic "a way is given to no meeting"))
@@ -398,12 +449,15 @@
   (cir/br! (.f b) to)
   (at! b (block! b)))
 ;;; What the function of the runtime that `symbol` names gives for these words.
-(defn runtime! [(b (ptr Builder)) (symbol u32) (args (slice u32))] (-> u32) (mapped! b symbol (cir/none) args))
+(defn runtime! [(b (ptr Builder)) (symbol u32) (args (slice u32))] (-> u32) (mapped! b symbol (cir/none) args []))
+;;; The same, which also shows values: they are not given, and the map of the call says where each is while it runs.
+(defn runtime-shown! [(b (ptr Builder)) (symbol u32) (args (slice u32)) (shown (slice u32))] (-> u32) (mapped! b symbol (cir/none) args shown))
 ;;; The same of a function whose address is `callee`, where `symbol` is none: a call a collector
 ;;; may find the frame in, as of any function that may call the runtime.
-(defn mapped! [(b (ptr Builder)) (symbol u32) (callee u32) (args (slice u32))] (-> u32)
+(defn mapped! [(b (ptr Builder)) (symbol u32) (callee u32) (args (slice u32)) (shown (slice u32))] (-> u32)
   (let [a (malloc-allocator) (mut all) (ArrayList::new [u32] a) (mut flags) (ArrayList::new [u32] a) (mut types) (ArrayList::new [u8] a)]
     (for [y args] (push! (mut all) y) (push! (mut flags) (: 0 u32)))
+    (for [y shown] (push! (mut all) y) (push! (mut flags) (cast u32 cir/AF-SHOWN)))
     (push! (mut types) (cast u8 cop/T-I64))
     (set! (.calls b) (+ (.calls b) 1))
     (let [v (cir/call! (.f b) symbol callee (p/cast (ptr (ArrayList u32)) (mut all)) (p/cast (ptr (ArrayList u32)) (mut flags))
@@ -542,7 +596,7 @@
   (do
     (let [at (words! b all) c (.v (operand b code INT))
           entry (cir/load-mem! (.f b) cop/T-I64 c 0 8 false)
-          v (raised! b (mapped! b (cir/none) entry [(.v at) c (const! b (len all))]))]
+          v (raised! b (mapped! b (cir/none) entry [(.v at) c (const! b (len all))] []))]
       (x VALUE v))))
 
 ;;; Values as words on the stack, where they are given to the runtime: their address.

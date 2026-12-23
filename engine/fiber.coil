@@ -71,7 +71,7 @@
 (const FAILED 5)
 
 ;;; What a fiber that does not run has put away.
-(defstruct Own [(frames frames/Own) (words interpret/Own) (program program/Own) (holds (ArrayList heap/Hold))])
+(defstruct Own [(frames frames/Own) (words interpret/Own) (program program/Own) (holds heap/Holds)])
 ;;; What a fiber runs in, kept for the next where one is done with it.
 (defstruct Place [(context (ptr i8)) (stack (ptr i8)) (own Own)])
 ;;; `value`: what it was sent or gave last. `inner`: where it waits, the fiber that gave: itself, or an
@@ -125,7 +125,7 @@
           (when (!= (mprotect stack PAGE (: 0 i32)) (: 0 i32)) (panic "the end of a fiber's stack cannot be marked"))
           (Place :context (heap/memory! CONTEXT) :stack stack
                  :own (Own :frames (frames/own-new) :words (interpret/own-new) :program (program/own-new)
-                           :holds (ArrayList::new [heap/Hold] (malloc-allocator))))))))
+                           :holds (heap/holds-new)))))))
 ;;; What a fiber ran in is the next one's, with nothing of this one's in it.
 (defn placed-back! [(f (ptr Fiber))] (-> void)
   (when (.placed f)
@@ -133,7 +133,7 @@
       (set! (.len (.records (.frames (.own x)))) 0)
       (set! (.len (.entered (.stack (.frames (.own x))))) 0)
       (set! (.len (.activations (.frames (.own x)))) 0)
-      (set! (.len (.holds (.own x))) 0)
+      (set! (.count (.holds (.own x))) 0)
       (set! (.top (.words (.own x))) 0)
       (set! (.top (.program (.own x))) 0)
       (set! (.depth (.program (.own x))) 0)

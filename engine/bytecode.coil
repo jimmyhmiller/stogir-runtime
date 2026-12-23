@@ -16,6 +16,8 @@
 (module stogir-runtime.engine.bytecode)
 (import "coil.alloc" :use [malloc-allocator])
 (import "coil.arraylist" :use [ArrayList])
+(import "coil.cc" :as cc)
+(import "stogir-runtime.engine.frames" :as frames)
 (import "stogir-runtime.engine.ir" :as ir)
 (import "stogir-runtime.engine.language" :as language :use [Language])
 
@@ -30,6 +32,8 @@
 (const CAUGHT 8)
 (const RAISE 9)
 (const OPERATIONS 10)
+;;; The bytes of how many operands there are, where that is not the same for all of an operation.
+(const COUNT 2)
 
 ;;; What a language says of its bytecode: the bytes of a place, of a constant's index, of a jump's
 ;;; distance and of a whole number; the words that are in the instruction itself; and what a
@@ -38,7 +42,9 @@
   [(place i64) (constant i64) (jump i64) (whole i64) (immediates (ArrayList i64))
    (constants-said String) (back-said String) (ahead-said String)
    (locals i64) (locals-said String) (captures i64) (captures-said String)
-   (language Language)])
+   (language Language)
+   ; What runs it (lang/steps.coil).
+   (run (fnptr (cc/NativeCc::C) [(ptr Chunk) (ptr i64) (ptr frames/Here) i64 i64] i64))])
 
 ;;; The words given, as a list.
 (defn words [(xs (slice i64))] (-> (ArrayList i64))
@@ -60,7 +66,7 @@
           (or (= o ir/RETURN) (= o ir/CAUGHT) (= o ir/RAISE)) (+ 1 (.place f))
           (= o ir/OPERATE)
             (let [l (.language f) whole (.whole l) fixed (.fixed l) rest (.rest l) (mut n) (+ 1 (.place f))]
-              (when (rest (.a i)) (set! n (+ n 1)))
+              (when (rest (.a i)) (set! n (+ n COUNT)))
               (for [k (range 0 (len (.args i)))]
                 (set! n (+ n (cond (and (fixed (.a i) k) (whole (.a i) k)) (.whole f)
                                    (fixed (.a i) k) (.constant f)
@@ -85,7 +91,9 @@
 (defstruct Chunk [(code (ArrayList u8)) (constants (ArrayList i64)) (lines (ArrayList i64)) (sites (ArrayList (ptr i64)))
                   (places i64) (params i64) (starts (ArrayList i64)) (rounds (ArrayList i64))
                   ; Of each instruction of the IR, the one an error raised there goes to, or -1.
-                  (handlers (ArrayList i64))])
+                  (handlers (ArrayList i64))
+                  ; The words that are in instructions themselves.
+                  (immediates (ptr i64))])
 ;;; The instruction of the IR whose bytecode begins at `at`.
 (defn instruction-at [(c (ptr Chunk)) (at i64)] (-> i64)
   (let [(mut found) -1]
@@ -117,7 +125,7 @@
   (let [a (malloc-allocator) n (ir/here g) (mut starts) (ArrayList::new [i64] a)
         (mut c) (Chunk :code (ArrayList::new [u8] a) :constants (ArrayList::new [i64] a) :lines (ArrayList::new [i64] a)
                        :sites (ArrayList::new [(ptr i64)] a) :places (.places g) :params (.params g) :starts (ArrayList::new [i64] a)
-                       :rounds (ArrayList::new [i64] a) :handlers (ArrayList::new [i64] a))]
+                       :rounds (ArrayList::new [i64] a) :handlers (ArrayList::new [i64] a) :immediates (data (slice (.immediates f))))]
     (for [k (range 0 n)] (push! (mut (.handlers c)) (ir/handler-of g k)))
     (when (> (+ OPERATIONS (.operations (.language f))) 256) (panic "a language has more operations than an opcode has room for"))
     (fits! (.places g) (+ (.place f) 1) "the count of a function's places")
@@ -147,7 +155,7 @@
             (let [l (.language f) whole (.whole l) fixed (.fixed l) rest (.rest l)]
               (put! (mut c) 1 (+ OPERATIONS (.a i)) line (.site i))
               (place! (mut c) f (.to i) line)
-              (when (rest (.a i)) (put! (mut c) 1 (fits! (len (.args i)) 1 "the count of an operation's operands") line (none)))
+              (when (rest (.a i)) (put! (mut c) COUNT (fits! (len (.args i)) COUNT "the count of an operation's operands") line (none)))
               (for [j (range 0 (len (.args i)))]
                 (let [x (get (.args i) j)]
                   (cond (and (fixed (.a i) j) (whole (.a i) j)) (put! (mut c) (.whole f) (fits! x (.whole f) "a whole number") line (none))

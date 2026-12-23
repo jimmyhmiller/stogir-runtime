@@ -1,0 +1,108 @@
+;;; A language's bytecode run (engine/bytecode.coil has what it is made of): a function made for the language, of a step for each
+;;; operation, which has its operands where the operation's parameters say they are, and does it at once.
+;;;
+;;; What the parameters say is known here: how many bytes each operand takes and where it begins, whether it is a
+;;; place, a constant or a whole number. So nothing is asked of an operation as it is run, and only operands of which there may be
+;;; any number are put one after another first.
+(module stogir-runtime.lang.steps)
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.meta" :use [expansion-allocator])
+(import "coil.string" :use [format format! StringBuilder])
+(import "stogir-runtime.lang.tree" :as tree)
+(import "stogir-runtime.lang.model" :as model :use [Model Operation Param Type])
+(import "stogir-runtime.lang.types" :as types)
+(import "stogir-runtime.lang.cases" :as cases)
+
+;;; The bytes of a place, of a constant's index, of a jump's distance and of a whole number.
+(defstruct Widths [(place i64) (constant i64) (jump i64) (whole i64)])
+
+;;; The number of `bytes` that begins `from` bytes after the instruction, where `more` is a text of what else it is after.
+(defn number-at [(bytes i64) (from i64)] (-> String)
+  (let [a (expansion-allocator)]
+    (cond (= bytes 1) (format a "(cast i64 (load (p/index code (+ ip {}))))" from)
+          (= bytes 2) (format a "(cast i64 (load (p/cast (ptr u16) (p/index code (+ ip {})))))" from)
+          (= bytes 4) (format a "(cast i64 (load (p/cast (ptr u32) (p/index code (+ ip {})))))" from)
+          :else (format a "(interpret/number code (+ ip {}) {})" from bytes))))
+(defn word-at [(w Widths) (from i64)] (-> String) (format (expansion-allocator) "(load (p/index at {}))" (number-at (.place w) from)))
+(defn constant-at [(w Widths) (from i64)] (-> String) (format (expansion-allocator) "(load (p/index constants {}))" (number-at (.constant w) from)))
+
+;;; What is done of operation `i`.
+(defn step [(w Widths) (o Operation) (i i64)] (-> String)
+  (let [a (expansion-allocator) ps (.params o) rest (and (> (len ps) 0) (.rest (get ps (- (len ps) 1))))
+        (mut given) (StringBuilder::new a) (mut from) (+ 1 (.place w) (if rest 2 0))]
+    (for [p ps]
+      (when (not (.rest p))
+        (let [whole (and (.fixed p) (types/same? (.type p) (Type::Int)))
+              x (cond whole (number-at (.whole w) from) (.fixed p) (constant-at w from) :else (word-at w from))]
+          (if (types/reference? (.type p)) (format! (mut given) " ({} {})" (cases/as-object (.type p)) x) (format! (mut given) " {}" x))
+          (set! from (+ from (cond whole (.whole w) (.fixed p) (.constant w) :else (.place w)))))))
+    (if rest
+        ; Those of which there may be any number are above the places, where the collector finds them.
+        (format a "
+          (= op (+ bytecode/OPERATIONS {}))
+            (let [count {} past (- count {}) end (+ ip {} (* past {}))]
+              (for [j- (range 0 past)] (store! (p/index above j-) (load (p/index at (interpret/number code (+ ip {} (* j- {})) {})))))
+              (set! (.count here) (+ places past))
+              (set! (.top s) (+ base places past))
+              (let [v (collect/maybe! (op-{} (load (p/index sites ip)){} (heap/Words :at above :count past)))]
+                (set! (.count here) places)
+                (set! (.top s) (+ base places))
+                {}))"
+                i (number-at 2 (+ 1 (.place w))) (- (len ps) 1) from (.place w) from (.place w) (.place w) (.name o) (finish! (mut given)) (gives w "v" "end"))
+        (format a "
+          (= op (+ bytecode/OPERATIONS {})) {}" i
+                (gives w (format a "(collect/maybe! (op-{} (load (p/index sites ip)){}))" (.name o) (finish! (mut given))) (format a "(+ ip {})" from))))))
+
+;;; What an operation gave goes to its place, and the next instruction is at `end`; or an error goes where it is caught.
+(defn gives [(w Widths) (v String) (end String)] (-> String)
+  (format (expansion-allocator) "(let [given- {}] (if (= given- heap/RAISED) (let [h- (interpret/handler c ip)] (when (< h- 0) (set! result heap/RAISED) (return-from :run 0)) (set! ip h-)) (do (store! (p/index at {}) given-) (set! ip {}))))"
+          v (number-at (.place w) 1) end))
+(defn steps-text [(m Model) (w Widths)] (-> String)
+  (let [a (expansion-allocator) (mut all) (StringBuilder::new a) p (.place w) j (.jump w)
+        to (number-at p 1) on (word-at w 1) past (+ 1 p j) distance (number-at j (+ 1 p))]
+    (for [i (range 0 (len (.operations m)))] (push-str! (mut all) (step w (get (.operations m) i) i)))
+    (format a "(defn true-now? :inline (Always) [(v i64)] (-> bool) (if (= v YES) true (if (= v NO) false (truth-of v))))
+(defn run-bytecode :cc (cc/NativeCc::C) [(c (ptr bytecode/Chunk)) (words (ptr i64)) (here (ptr frames/Here)) (rounds i64) (from i64)] (-> i64)
+  (let [s (interpret/stack) base (.top s) places (.places c) at (p/index (.words s) base) above (p/index at places)
+        code (data (slice (.code c))) constants (data (slice (.constants c))) sites (data (slice (.sites c))) (mut ip) (interpret/begin! s c words here from) (mut result) heap/ABSENT]
+    ; What it does itself is called from no compiled code.
+    (frames/from! (: 0 u64))
+    (block :run
+      (while true
+        (set! (.at here) ip)
+        (let [op (cast i64 (load (p/index code ip)))]
+          (cond
+          (= op bytecode/IMMEDIATE) (do (store! (p/index at {}) (load (p/index (.immediates c) (cast i64 (load (p/index code (+ ip {}))))))) (set! ip (+ ip {})))
+          (= op bytecode/CONSTANT) (do (store! (p/index at {}) {}) (set! ip (+ ip {})))
+          (= op bytecode/MOVE) (do (store! (p/index at {}) {}) (set! ip (+ ip {})))
+          (= op bytecode/BRANCH-AHEAD) (set! ip (if (true-now? {}) (+ ip {}) (+ ip {} {})))
+          (= op bytecode/BRANCH-BACK) (set! ip (if (true-now? {}) (+ ip {}) (- (+ ip {}) {})))
+          (= op bytecode/JUMP-AHEAD) (set! ip (+ ip {} {}))
+          (= op bytecode/JUMP-BACK)
+            (let [from ip]
+              (set! ip (- (+ ip {}) {}))
+              (when (interpret/round! c ip rounds) (interpret/hot! s c ip from at) (return-from :run 0)))
+          (= op bytecode/RETURN) (do (set! result {}) (return-from :run 0))
+          (= op bytecode/CAUGHT) (do (store! (p/index at {}) (fail/caught!)) (set! ip (+ ip {})))
+          (= op bytecode/RAISE)
+            (let [h (interpret/handler c ip)]
+              (fail/throw! {})
+              (when (< h 0) (set! result heap/RAISED) (return-from :run 0))
+              (set! ip h)){}
+          :else (panic \"there is no instruction {{}} of the bytecode\" op))))
+      0)
+    (frames/back!)
+    (set! (.top s) base)
+    result))
+"
+      to (+ 1 p) (+ 2 p)
+      to (constant-at w (+ 1 p)) (+ 1 p (.constant w))
+      to (word-at w (+ 1 p)) (+ 1 p p)
+      on past past distance
+      on past past distance
+      (+ 1 j) (number-at j 1)
+      (+ 1 j) (number-at j 1)
+      on
+      to (+ 1 p)
+      on
+      (finish! (mut all)))))

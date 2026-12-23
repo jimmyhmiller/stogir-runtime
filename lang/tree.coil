@@ -41,6 +41,17 @@
     (push! (mut files) (File :path path :text text :tree tree))
     (elem (mut files) 0)))
 
+;;; A text as Coil has it between quotes.
+(defn escaped [(text String)] (-> String)
+  (let [(mut out) (StringBuilder::new (expansion-allocator))]
+    (for [i (range 0 (len text))]
+      (let [ch (get text i)]
+        (cond (= ch #\\) (push-str! (mut out) "\\\\")
+              (= ch #\") (push-str! (mut out) "\\\"")
+              (= ch #\newline) (push-str! (mut out) "\\n")
+              :else (push! (mut out) ch))))
+    (finish! (mut out))))
+
 ;;; ---- looking into a node ---------------------------------------------------------------
 (defn node-of [(n Node)] (-> peg/Node) (get (.nodes (.tree (.file n))) (.id n)))
 (defn span-of [(n Node)] (-> Span) (.span (node-of n)))

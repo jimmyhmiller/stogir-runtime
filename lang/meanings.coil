@@ -364,9 +364,10 @@
         fnode- (fresh! (mut g) "f") ps (fresh! (mut g) "params") inner (fresh! (mut g) "inner") made (fresh! (mut g) "made")]
     (let [(mut any) (StringBuilder::new a) takes- (fresh! (mut g) "takes") kind- (fresh! (mut g) "kind")]
       (when sometimes (for [x only] (format! (mut any) " (> (len {}) 0)" (all-of g x))))
-      (format a "(let [{} {} {} {} {} (if {} (format (malloc-allocator) \"{{}}_all\" {}) {}) {} (meaning/params {}) {} (do (meaning/begin! c {} (meaning-name {}) {} {} {} (slice {})) (meaning/current c))] (mean c {}) (let [{} (meaning/end! c)] (meaning/closure! c {} {} (meaning-name {}) (+ (len {}) (if (= {} \"\") 0 1)) (meaning-name {}))))"
+      (format a "(let [{} {} {} {} {} (if {} (format (malloc-allocator) \"{{}}_all\" {}) {}) {} (meaning/params {}) {} (do (meaning/begin! c {} (meaning-name {}) {} {} {} (slice {})) (meaning/current c))] (mean c {}) (let [{} (meaning/end! c)] (meaning/closure! c {} {} (meaning-name {}) (+ (len {}) (if (= {} \"\") 0 1)) (meaning-name {}) (meaning/written-in c {} {}))))"
               fnode- fnode takes- (if sometimes (format a "(if (or{}) {} \"\")" (finish! (mut any)) takes) takes) kind- (if sometimes (format a "(!= {} \"\")" takes-) "false") kind kind
-              ps fnode- inner name name kind- slot takes- ps fnode- made made inner name ps takes- kind-))))
+              ps fnode- inner name name kind- slot takes- ps fnode- made made inner name ps takes- kind- fnode-
+              (match (tree/part n "around") (Some [s] (shape-patterns! (mut g) (tree/child s 0))) (None [] "-1"))))))
 
 (defn constant! [(g (mut Gen)) (n Node)] (-> String)
   (let [a (expansion-allocator) what (tree/child n 0) m (load (.m g))]
@@ -450,7 +451,7 @@
                      (for [k tags] (when (= k t) (set! known true)))
                      (when (not known) (push! (mut tags) t))))
     ; Those of meanings come first, in the order `mean` goes by.
-    (let [(mut all) (list [String]) (mut lists) (list [String]) (mut said) (StringBuilder::new a) (mut once) (StringBuilder::new a)]
+    (let [(mut all) (list [String]) (mut lists) (list [String]) (mut said) (StringBuilder::new a) (mut once) (StringBuilder::new a) (mut cut) (StringBuilder::new a)]
     (for [t tags] (push! (mut all) t))
     (for [t tags]
       (format! (mut out) "(defn mean-{} [(c (ptr meaning/Compiling)) (at meaning/Node) (kids (slice meaning/Node))] (-> i64)\n  (let [base (meaning/parts-at c)] (block :meant" t)
@@ -466,12 +467,24 @@
     (dispatch! (mut out) tags 1 (+ (len tags) 1))
     (push-str! (mut out) "]\n    (meaning/at-back! c was)\n    (meaning/said! c n)\n    r))\n")
     (for [item (tree/children root)] (when (tree/tag? item "once") (for [t (tree/children item)] (tag-once! (mut all) (tree/text t)) (format! (mut once) " {}" (quoted (tree/text t))))))
-    (for [item (tree/children root)] (when (tree/tag? item "through") (for [t (tree/children item)] (tag-once! (mut all) (tree/text t)))))
+    (for [item (tree/children root)] (when (tree/tag? item "through") (for [t (tree/children item)] (do (tag-once! (mut all) (tree/text t)) (when (only-its-part? evals (tree/text t)) (format! (mut cut) " {}" (quoted (tree/text t))))))))
     (for [t all] (format! (mut said) " {}" (quoted t)))
-    (format! (mut out) "(def meaning-kept (var-static meaning/Tables (zeroed meaning/Tables)))\n(defn meaning-tables [] (-> (ptr meaning/Tables))\n  (let [t (load (field meaning-kept cell))]\n    (when (not (.made t))\n      (meaning/tables! t [{}] {} {} GRAMMAR {})" (finish! (mut said)) (names-of (finish! (mut through))) (names-of (finish! (mut once))) recovery)
+    (format! (mut out) "(def meaning-kept (var-static meaning/Tables (zeroed meaning/Tables)))\n(defn meaning-tables [] (-> (ptr meaning/Tables))\n  (let [t (load (field meaning-kept cell))]\n    (when (not (.made t))\n      (meaning/tables! t [{}] {} {} {} GRAMMAR {})" (finish! (mut said)) (names-of (finish! (mut through))) (names-of (finish! (mut cut))) (names-of (finish! (mut once))) recovery)
     (for [l lists] (format! (mut out) "\n      (meaning/list! t {})" l))
     (push-str! (mut out) ")\n    t))\n"))
     (finish! (mut out))))
+;;; Whether a node of tag `t` with one part means what that part does, and nothing else: so says the first meaning that fits it.
+(defn only-its-part? [(evals (ArrayList Node)) (t String)] (-> bool)
+  (let [(mut is) false (mut found) false]
+    (for [e evals]
+      (when (and (not found) (= (tree/name-of (tree/child e 0)) t))
+        (let [node (tree/child e 0) n (- (tree/count-of node) 1) (mut many) 0]
+          (for [i (range 1 (+ n 1))] (when (or (tree/tag? (tree/child node i) "all") (tree/tag? (tree/child node i) "some")) (set! many (+ many 1))))
+          (when (and (<= (- n many) 1) (or (> many 0) (= n 1)))
+            (set! found true)
+            (let [does (tree/child e 1)]
+              (set! is (and (= n 1) (and (tree/tag? (tree/child node 1) "one") (and (tree/tag? does "child") (= (tree/name-of does) (tree/name-of (tree/child node 1)))))))))))) 
+    is))
 (defn names-of [(names String)] (-> String) (if (= (len names) 0) "(meaning/no-names)" (format (expansion-allocator) "[{}]" names)))
 (defn tag-once! [(all (mut (ArrayList String))) (t String)] (-> void)
   (let [(mut known) false] (for [x all] (when (= x t) (set! known true))) (when (not known) (push! (mut all) t))))

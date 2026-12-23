@@ -162,6 +162,15 @@
         (Type::Float [] (format a "(heap/bits {})" code))
         (Type::Truth [] (format a "(if {} 1 0)" code))
         (_ (tree/fail at "this cannot be remembered at a site"))))))
+;;; The same as the runtime has it.
+(defn as-found [(at Node) (t Type) (word String)] (-> String)
+  (let [a (expansion-allocator)]
+    (if (types/reference? t) (format a "(p/cast (ptr heap/Object) {})" word)
+      (match t
+        (Type::Int [] word) (Type::Native [] word) (Type::Any [] word) (Type::Constant [_] word) (Type::Maybe [_] word)
+        (Type::Float [] (format a "(heap/number {})" word))
+        (Type::Truth [] (format a "(!= {} 0)" word))
+        (_ (tree/fail at "this cannot be remembered at a site"))))))
 (defn from-word [(at Node) (t Type) (word String)] (-> String)
   (let [a (expansion-allocator)]
     (if (types/reference? t) (format a "(build/object-of b (p/cast (ptr heap/Object) {}))" word)
@@ -176,6 +185,9 @@
 
 ;;; ---- done ------------------------------------------------------------------------------------
 ;;; Each guard is around the next, and the body is in them all.
+;;;
+;;; Once a site has an entry of the case for its first key (`had`), what was found from the key is there, and nothing is looked up
+;;; again: not what is known from it, nor whether a test of the key alone holds. One whose later keys are others is as none.
 ;;; Where `found` is not empty, that is what the case gives, and not its body.
 (defn done-case [(s (mut Scope)) (o Operation) (k i64) (found String)] (-> String)
   (let [a (expansion-allocator) c (get (.cases o) k) keyed (keyed-of (.m s) o c) (mut out) (StringBuilder::new a) (mut open) 0
@@ -183,24 +195,34 @@
     (for [i (range 0 (tree/count-of (tree/child c 0)))]
       (let [g (tree/child (tree/child c 0) i)]
         (if (or (tree/tag? g "known") (tree/tag? g "per"))
-            (let [x (run/made! (mut s) (tree/child g 1)) code (run/declare! (mut s) (tree/name-of g) (.type x))]
-              (format! (mut out) "(let [(mut {}) {}] " code (.code x))
-              (when (tree/tag? g "per") (set! keys (+ keys 1)))
-              (when (and (tree/tag? g "per") (= keys 1)) (set! key (word-of g (.type x) code)) (set! what (run/what-of (.type x))))
-              (when (or (get (.found keyed) i) (and (tree/tag? g "per") (> keys 1)))
+            (let [x (run/made! (mut s) (tree/child g 1)) code (run/declare! (mut s) (tree/name-of g) (.type x)) per (tree/tag? g "per")
+                  known (and (= found "") (get (.found keyed) i))]
+              (if known
+                  (format! (mut out) "(let [(mut {}) (if (site/none? had-) {} {})] " code (.code x) (as-found g (.type x) (format a "(site/had had- {})" (len words))))
+                  (format! (mut out) "(let [(mut {}) {}] " code (.code x)))
+              (when per (set! keys (+ keys 1)))
+              (when (and per (= keys 1))
+                (set! key (word-of g (.type x) code))
+                (set! what (run/what-of (.type x)))
+                (when (= found "") (format! (mut out) "(let [(mut had-) (site/entry-of site {} {})] " k key) (set! open (+ open 1))))
+              (when (and per (and (> keys 1) (= found "")))
+                (format! (mut out) "(when (not (site/none? had-)) (when (!= (site/had had- {}) {}) (when (site/goes-on? had- {}) (set! had- (site/none))))) " (len words) (word-of g (.type x) code) (- keys 1)))
+              (when (or (get (.found keyed) i) (and per (> keys 1)))
                 (set! whats (| whats (<< (run/what-of (.type x)) (* 2 (+ 1 (len words))))))
                 (push! (mut words) (word-of g (.type x) code))))
             (let [test (guard! (mut s) g)]
               (if (and (get (.held keyed) i) (= found ""))
                   ; A test of the key alone that fails says that the case never fits for it.
-                  (do (format! (mut out) "(if (not {}) (site/remember! site {} {} {} {} {}) (do " test k key (| what whats) (- 0 keys) (found-text words)) (set! open (+ open 1)))
+                  (do (format! (mut out) "(if (not (if (site/none? had-) {} (site/goes-on? had- {}))) (when (site/none? had-) (site/remember! site {} {} {} {} {})) (do "
+                               test keys k key (| what whats) (- 0 keys) (found-text words))
+                      (set! open (+ open 1)))
                   (format! (mut out) "(when {} " test))))
         (set! open (+ open 1))))
     (if (!= found "") (format! (mut out) "(return-from :whole {})" (if (raises? c) "-1" found))
         (let [x (do (run/tails! (mut (.tails s)) (tree/child c 1)) (run/made! (mut s) (tree/child c 1)))]
           (format! (mut out) "(site/taken! site {}) " k)
           (when (.keyed keyed)
-            (format! (mut out) "(site/remember! site {} {} {} 1 {}) " k key (| what whats) (found-text words)))
+            (format! (mut out) "(when (site/none? had-) (site/remember! site {} {} {} 1 {})) " k key (| what whats) (found-text words)))
           (let [what (gives s (tree/child c 1) x)]
             (if (reads? c x) (format! (mut out) "(return-from :whole (site/gave! site {}))" what) (format! (mut out) "(return-from :whole {})" what)))))
     (for [_ (range 0 open)] (push-str! (mut out) ")"))
@@ -338,6 +360,9 @@
               (format! (mut out) " (build/x build/VALUE (.v v-{}))" (.name p)))))
     (push-str! (mut out) "])")
     (finish! (mut out))))
+;;; How many a native function is to be given at least: what takes the rest takes none as well.
+(defn needed-count [(f model/Function)] (-> i64)
+  (let [n (len (.params f))] (if (and (> n 0) (.rest (get (.params f) (- n 1)))) (- n 1) n)))
 ;;; The native functions that compiled code can do in place: `build-native` builds the one whose code
 ;;; that is, given its operands, with `fill` for each there is not; and where it is none of these, the
 ;;; runtime does the operation (`missed`).
@@ -345,19 +370,19 @@
   (let [a (expansion-allocator) (mut which) (StringBuilder::new a) (mut k) 0]
     (for [f (.functions (load m))]
       (when (.native f)
-        (let [(mut s) (run/scope m (Type::Any)) (mut refused) false (mut allocates) false (mut partial) false (mut wrote) false (mut text) (StringBuilder::new a) (mut rest) false]
+        (let [(mut s) (run/scope m (Type::Any)) (mut refused) false (mut allocates) false (mut partial) false (mut wrote) false (mut text) (StringBuilder::new a)]
           (set! (.way s) run/BUILT)
           (set! (.refused s) (p/cast (ptr bool) (mut refused)))
           (set! (.allocates s) (p/cast (ptr bool) (mut allocates)))
           (set! (.partial s) (p/cast (ptr bool) (mut partial)))
           (set! (.wrote s) (p/cast (ptr bool) (mut wrote)))
-          (for [p (.params f)] (when (.rest p) (set! rest true)))
-          (when (not rest)
+          (do
             (format! (mut text) "(defn build-native-{} [(b (ptr build/Builder)) (w (slice build/X)) (fill build/X) (missed u32)] (-> build/X) (let [" k)
             (for [i (range 0 (len (.params f)))]
               (let [p (get (.params f) i)]
-                (run/declare! (mut s) (.name p) (Type::Any))
-                (format! (mut text) "(mut v-{}) (if (< {} (len w)) (get w {}) fill) " (.name p) i i)))
+                (run/declare! (mut s) (.name p) (if (.rest p) (Type::Words) (Type::Any)))
+                (if (.rest p) (format! (mut text) "v-{} (build/given-from w {}) " (.name p) i)
+                              (format! (mut text) "(mut v-{}) (if (< {} (len w)) (get w {}) fill) " (.name p) i i))))
             (let [x (run/made! (mut s) (.body f))]
               (when (not (or refused (run/never? (.type x))))
                 (let [gives (if (types/same? (.type x) (Type::Nothing)) (format a "(do {} (build/word-of b heap/ABSENT))" (.code x))
@@ -365,7 +390,7 @@
                                  (if (types/same? (.type x) (Type::Float)) (.code x) (run/fit s (.body f) x (Type::Any))))]
                   (format! (mut text) "] {}))\n" (if allocates (format a "(build/release! b {})" gives) gives))
                   (push-str! (mut (.text to)) (finish! (mut text)))
-                  (format! (mut which) "\n    (= code (program/native (fnptr-of native-{}))) (if (and (< (len w) {}) (= (.kind fill) build/NONE)) (do (build/leave! b missed) (build/word-of b heap/ABSENT)) (build-native-{} b w fill missed))" k (len (.params f)) k))))))
+                  (format! (mut which) "\n    (= code (program/native (fnptr-of native-{}))) (if (and (< (len w) {}) (= (.kind fill) build/NONE)) (do (build/leave! b missed) (build/word-of b heap/ABSENT)) (build-native-{} b w fill missed))" k (needed-count f) k))))))
         (set! k (+ k 1))))
     (format! (mut (.text to)) "(defn build-native [(b (ptr build/Builder)) (code-x build/X) (w (slice build/X)) (fill build/X) (missed u32)] (-> build/X)\n  (let [code (if (.fixed code-x) (.word code-x) 0)]\n  (cond{}\n    :else (do (build/leave! b missed) (build/word-of b heap/ABSENT)))))\n" (finish! (mut which)))))
 

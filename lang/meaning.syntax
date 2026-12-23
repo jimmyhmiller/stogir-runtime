@@ -77,8 +77,9 @@ Variable = @assigned('variable' Variable1 '=' Expr ('else' Expr)?) | @variable('
 Variable1 = @symbol(String) | @symbol(Name);
 # `with`: the name of what it is entered with first. `taking`: the name of a parameter it has before
 # those the program names; that may be only where there are any of some parts, and then the function is of the
-# kind named so with `_all` after it.
-Closure  = @closure('closure' Name 'of' Variable1 @within(('as' Name)?) ('with' @slot(String))? ('taking' @takes(String @only(('if' 'any' Name ('or' 'any' Name)*)?)))?);
+# kind named so with `_all` after it. `in`: where its text is said (`functions`), that is what the nearest node around it
+# that fits a shape is written as, and not the node it is a part of.
+Closure  = @closure('closure' Name 'of' Variable1 @within(('as' Name)?) ('with' @slot(String))? ('taking' @takes(String @only(('if' 'any' Name ('or' 'any' Name)*)?)))? (@around('in' Name))?);
 # For each native function of the language: its name, the value it is, and what is done with them.
 Natives  = @natives('natives' Name Name Block);
 # Of the text of a part: a number, an object that is that text, or what a function of the runtime makes of it.

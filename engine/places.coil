@@ -1,0 +1,99 @@
+;;; Fewer places for a function: what is made of a meaning has a place of its own for each value there
+;;; is on the way, and most are done with an instruction or two later. Those that are never wanted at once share one.
+;;;
+;;; What a place holds is wanted within a stretch of the code: from the first instruction that has to do with
+;;; it, which puts something in it, to the last one, and on to the end of each loop that begins between. Where
+;;; nothing goes into the middle of that stretch from outside, each way to a use of it comes by the first
+;;; instruction, so before and after the stretch the place is free. Where something does, it stays its own.
+(module stogir-runtime.engine.places)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "stogir-runtime.engine.ir" :as ir)
+(import "stogir-runtime.engine.language" :use [Language])
+
+(defn many [(n i64) (x i64)] (-> (ArrayList i64))
+  (let [(mut out) (ArrayList::new [i64] (malloc-allocator))] (for [_ (range 0 n)] (push! (mut out) x)) out))
+(defn puts? [(i ir/Instruction)] (-> bool) (let [o (.op i)] (or (= o ir/CONSTANT) (= o ir/MOVE) (= o ir/OPERATE) (= o ir/CAUGHT))))
+(defn takes? [(i ir/Instruction)] (-> bool) (let [o (.op i)] (or (= o ir/MOVE) (= o ir/BRANCH) (= o ir/RETURN) (= o ir/RAISE))))
+
+;;; The least, or most, of each stretch of 1, 2, 4 … of `xs`, one row after another.
+(defn rows [(xs (ArrayList i64)) (most bool)] (-> (ArrayList (ArrayList i64)))
+  (let [(mut out) (ArrayList::new [(ArrayList i64)] (malloc-allocator)) n (len xs) (mut w) 1]
+    (push! (mut out) xs)
+    (while (<= (* 2 w) n)
+      (let [last (get out (- (len out) 1)) (mut row) (ArrayList::new [i64] (malloc-allocator))]
+        (for [k (range 0 (+ 1 (- n (* 2 w))))]
+          (let [a (get last k) b (get last (+ k w))] (push! (mut row) (if most (max a b) (min a b)))))
+        (push! (mut out) row)
+        (set! w (* 2 w))))
+    out))
+;;; That of `from` to `to`, both among them.
+(defn of-stretch [(rows (ArrayList (ArrayList i64))) (most bool) (from i64) (to i64)] (-> i64)
+  (let [(mut r) 0 (mut w) 1]
+    (while (<= (* 2 w) (+ 1 (- to from))) (set! w (* 2 w)) (set! r (+ r 1)))
+    (let [a (get (get rows r) from) b (get (get rows r) (+ 1 (- to w)))] (if most (max a b) (min a b)))))
+(defn let-go! [(rows (mut (ArrayList (ArrayList i64))))] (-> void)
+  (for [k (range 0 (len (load rows)))] (free! (elem rows k)))
+  (free! (mut rows)))
+
+;;; Of each place, the first and the last instruction that has to do with it, and whether it is to be `own`; and of
+;;; each instruction, where the first and the last come from that go to it, other than from the one before: twice the
+;;; number of that, and one more where it was done, as an error comes from before it was.
+(defstruct Seen [(first (ArrayList i64)) (last (ArrayList i64)) (own (ArrayList i64)) (least (ArrayList i64)) (most (ArrayList i64))])
+(defn seen! [(s (mut Seen)) (p i64) (k i64) (puts bool)] (-> void)
+  (when (< (get (.first s) p) 0)
+    (set! (mut (.first s)) p k)
+    (when (not puts) (set! (mut (.own s)) p 1)))
+  (set! (mut (.last s)) p k))
+(defn comes! [(s (mut Seen)) (to i64) (from i64)] (-> void)
+  (set! (mut (.least s)) to (min (get (.least s) to) from))
+  (set! (mut (.most s)) to (max (get (.most s) to) from)))
+
+;;; The language says of an operation's operand whether it is `fixed`: a word, and no place.
+(defn share! [(f (ptr ir/Function)) (l Language)] (-> void)
+  (let [fixed (.fixed l) n (ir/here (load f)) places (.places f) params (.params f)
+        (mut s) (Seen :first (many places -1) :last (many places -1) :own (many places 0) :least (many n (<< 1 62)) :most (many n -1))]
+    (for [k (range 0 n)]
+      (let [i (get (.code f) k) h (ir/handler-of (load f) k)]
+        (when (takes? i) (seen! (mut s) (.a i) k false))
+        (when (= (.op i) ir/OPERATE)
+          (for [j (range 0 (len (.args i)))] (when (not (fixed (.a i) j)) (seen! (mut s) (get (.args i) j) k false))))
+        (when (puts? i) (seen! (mut s) (.to i) k true))
+        (cond (= (.op i) ir/BRANCH) (comes! (mut s) (.b i) (+ (* 2 k) 1))
+              (= (.op i) ir/JUMP) (comes! (mut s) (.a i) (+ (* 2 k) 1))
+              :else (do))
+        (when (>= h 0) (comes! (mut s) h (* 2 k)))))
+    (let [(mut leasts) (rows (.least s) false) (mut mosts) (rows (.most s) true)
+          ; The places that are done with at each instruction, one after another (`next`).
+          (mut done) (many n -1) (mut next) (many places -1) (mut to) (many places -1) (mut count) params
+          (mut free) (ArrayList::new [i64] (malloc-allocator))]
+      (for [p (range 0 params)] (set! (mut to) p p))
+      (for [p (range params places)]
+        (when (>= (get (.first s) p) 0)
+          (let [from (get (.first s) p) (mut until) (get (.last s) p) (mut wider) (> until from)]
+            (while wider
+              (let [far (/ (of-stretch mosts true (+ from 1) until) 2)] (if (> far until) (set! until far) (set! wider false))))
+            (if (or (= (get (.own s) p) 1) (and (> until from) (<= (of-stretch leasts false (+ from 1) until) (* 2 from))))
+                (do (set! (mut to) p count) (set! count (+ count 1)))
+                (do (set! (mut next) p (get done until)) (set! (mut done) until p))))))
+      (for [k (range 0 n)]
+        (let [i (get (.code f) k)]
+          (when (and (puts? i) (= (get to (.to i)) -1))
+            (if (> (len free) 0)
+                (do (set! (mut to) (.to i) (get free (- (len free) 1))) (pop! (mut free)) (do))
+                (do (set! (mut to) (.to i) count) (set! count (+ count 1)))))
+          (let [(mut p) (get done k)] (while (>= p 0) (push! (mut free) (get to p)) (set! p (get next p))))))
+      (for [k (range 0 n)]
+        (let [i (elem (field f code) k)]
+          (when (puts? (load i)) (set! (.to i) (get to (.to i))))
+          (when (takes? (load i)) (set! (.a i) (get to (.a i))))
+          (when (= (.op i) ir/OPERATE)
+            ; One list may be of two instructions.
+            (let [(mut args) (ArrayList::new [i64] (malloc-allocator))]
+              (for [j (range 0 (len (.args i)))]
+                (let [x (get (.args i) j)] (push! (mut args) (if (fixed (.a i) j) x (get to x)))))
+              (set! (.args i) args)))))
+      (set! (.places f) count)
+      (let-go! (mut leasts)) (let-go! (mut mosts))
+      (free! (mut done)) (free! (mut next)) (free! (mut to)) (free! (mut free)))
+    (free! (mut (.first s))) (free! (mut (.last s))) (free! (mut (.own s)))))

@@ -15,7 +15,9 @@
   (Object [(index i64)])
   (Constant [(index i64)])
   (Maybe [(of (ptr Type))])
-  (Many [(of (ptr Type))]))
+  (Many [(of (ptr Type))])
+  ; A text's bytes as numbers of this sort, in a row (`b.i16`): only a place in it is anything.
+  (Lane [(sort String)]))
 
 (defstruct Field [(name String) (type Type) (changes bool) (settled bool) (number i64) (at Node)])
 ;;; `parent`: the kind it is one of too, or -1, and `last` the last of those that are one of it: they are numbered
@@ -176,11 +178,11 @@
         (let [name (cond (tree/tag? item "globals") "global" (tree/tag? item "natives") "native_value" :else "function_of")
               params (params-of m (tree/needed item "params")) gives (tree/needed item "gives")]
           (when (>= (function-named m name) 0) (tree/fail item "this is said already"))
-          ; A function may be given also what kind it is said to be (`closure f of n as KIND`), as a name.
-          (when (not (or (= (len params) (if (= name "global") 1 3)) (and (= name "function_of") (= (len params) 4))))
+          ; A function may be given also the text it is written in, and where in that; and what kind it is said to be (`closure f of n as KIND`), as a name.
+          (when (not (or (= (len params) (if (= name "global") 1 3)) (and (= name "function_of") (or (= (len params) 4) (= (len params) 7)))))
             (tree/fail item (cond (= name "global") "a global is made of a name"
                                   (= name "native_value") "a native function is made of its name, how many it takes, and its code"
-                                  :else "a function is made of its code, its name, how many it takes, and maybe its kind")))
+                                  :else "a function is made of its code, its name, how many it takes, maybe its kind, and maybe the text it is written in, from where in that, and to where")))
           (push! (mut (.functions m)) (Function :name name :runs false :raises false :pure false :settled false :native false :given false :params params
                                                  :gives (type-of m (tree/child gives 0)) :body (tree/child item (- (tree/count-of item) 1)) :at item)))
       (tree/tag? item "enters")

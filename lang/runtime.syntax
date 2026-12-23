@@ -130,6 +130,8 @@ Atom "an expression" = @group('(' Expr ')')
       | @caught('try' Post 'catch' Name Braces)
       | @symbol('name' String)
       | @named('name' '(' Expr ')')
+      # All that is in a file beside this one, as the text it is when the runtime is made.
+      | @file('file' String)
       | @nativevalue('native' String)
       | @array('array' '[' Type ';' Expr ']')
       | @number([0-9]+ ('.' [0-9]+)?) !Word Space

@@ -1,4 +1,5 @@
-;;; Bytecode (engine/bytecode.coil) run: the lowest tier, as a language's bytecode says it is.
+;;; Bytecode (engine/bytecode.coil) run: the lowest tier, as a language's bytecode says it is. What does it is made of the
+;;; language's operations (lang/steps.coil); here is what is the same for all.
 ;;;
 ;;; Each function's places are words of one stack (each fiber has its own), above those of what called
 ;;; it, with room above them for the operands of what it does. An operation is done by the runtime, which remembers at
@@ -8,14 +9,13 @@
 (import "coil.cc" :as cc)
 (import "coil.var" :use [var-static])
 (import "stogir-runtime.engine.heap" :as heap)
-(import "stogir-runtime.engine.bytecode" :as bytecode :use [Chunk Format])
+(import "stogir-runtime.engine.bytecode" :as bytecode :use [Chunk])
 (import "stogir-runtime.engine.frames" :as frames)
-(import "stogir-runtime.engine.fail" :as fail)
 
 ;;; As many words as all the places of all functions there are at once can take; and the room
-;;; above a function's places for an operation's operands (one byte counts them).
+;;; above a function's places for an operation's operands, of which two bytes count how many.
 (const WORDS 4194304)
-(const ROOM 256)
+(const ROOM 65536)
 ;;; `hot`: the instruction of the IR where the loop that ran last went round as often as it was to
 ;;; (`run`), and `until`, the one that jumps back to it, and `places`, the words of its places; or -1.
 (defstruct Stack [(words (ptr i64)) (top i64) (hot i64) (until i64) (places (ptr i64))])
@@ -38,84 +38,38 @@
 (defn taken! [] (-> i64) (let [s (stack) at (.hot s)] (set! (.hot s) -1) at))
 (defn places [] (-> (ptr i64)) (.places (stack)))
 (defn until [] (-> i64) (.until (stack)))
-(defn byte [(c (ptr Chunk)) (at i64)] (-> i64) (cast i64 (get (.code c) at)))
-(defn read [(c (ptr Chunk)) (at i64) (bytes i64)] (-> i64)
-  (let [(mut x) 0] (for [k (range 0 bytes)] (set! x (| x (<< (byte c (+ at k)) (* 8 k))))) x))
 
-;;; Where an error raised by the instruction at `ip` goes on, or -1 where it goes out of the function.
-(defn handler [(c (ptr Chunk)) (ip i64)] (-> i64)
-  (let [h (get (.handlers c) (bytecode/instruction-at c ip))] (if (< h 0) -1 (get (.starts c) h))))
+;;; Where the places of what is run next will be, for `n` words of them to be put there first.
+(defn ahead [(n i64)] (-> (ptr i64))
+  (let [s (stack)]
+    (when (> (+ (.top s) n ROOM) WORDS) (panic "the bytecode's stack is full: {} words" WORDS))
+    (p/index (.words s) (.top s))))
+;;; ---- a run --------------------------------------------------------------------------------------------
+;;; What runs a function is made for each language (lang/steps.coil `run-bytecode`): given the function's bytecode `c`,
+;;; `words` to begin with, where it says where it is (`here`), after how many rounds a loop is hot, and where it begins (`begin!`).
+;;; Where `rounds` is not 0, a loop that goes round as often as that stops it at the top of the loop, with `hot` set.
 
-;;; What the function `c` is the bytecode of gives, entered with `words`; `activation` is where it
-;;; says where it is (engine/frames.coil). Where `rounds` is not 0, a loop that goes round as often
-;;; as that stops it at the top of the loop, with `hot` set. Where `from` is not -1, it goes on at that
-;;; instruction of the IR, and `words` are what is in all its places.
-(defn run [(f (ptr Format)) (c (ptr Chunk)) (words (ptr i64)) (activation i64) (rounds i64) (from i64)] (-> i64)
-  (let [s (stack) base (.top s) places (.places c) at (p/index (.words s) base)
-        pw (.place f) cw (.constant f) jw (.jump f) ww (.whole f) l (.language f)
-        operate (.operate l) truth (.truth l) fixed (.fixed l) whole (.whole l) rest (.rest l) operands (.operands l)
-        (mut ip) 0 (mut result) heap/ABSENT]
+;;; The places of `c` are above what called it. Where `from` is not -1, it goes on at that instruction of the IR, and `words` are what
+;;; is in all its places.
+(defn begin! [(s (ptr Stack)) (c (ptr Chunk)) (words (ptr i64)) (here (ptr frames/Here)) (from i64)] (-> i64)
+  (let [base (.top s) places (.places c) at (p/index (.words s) base) given (if (>= from 0) places (.params c))]
     (set! (.hot s) -1)
     (when (> (+ base places ROOM) WORDS) (panic "the bytecode's stack is full: {} words" WORDS))
     (set! (.top s) (+ base places))
-    (for [k (range 0 places)] (store! (p/index at k) (if (or (< k (.params c)) (>= from 0)) (load (p/index words k)) heap/ABSENT)))
-    (set! ip (if (>= from 0) (get (.starts c) from) 0))
-    (frames/words! activation at places)
-    (block :run
-      (while true
-        (let [op (byte c ip)]
-          (cond
-            (= op bytecode/IMMEDIATE)
-              (do (store! (p/index at (read c (+ ip 1) pw)) (get (.immediates (load f)) (byte c (+ ip 1 pw))))
-                  (set! ip (+ ip 2 pw)))
-            (= op bytecode/CONSTANT)
-              (do (store! (p/index at (read c (+ ip 1) pw)) (get (.constants c) (read c (+ ip 1 pw) cw)))
-                  (set! ip (+ ip 1 pw cw)))
-            (= op bytecode/MOVE)
-              (do (store! (p/index at (read c (+ ip 1) pw)) (load (p/index at (read c (+ ip 1 pw) pw))))
-                  (set! ip (+ ip 1 pw pw)))
-            (or (= op bytecode/BRANCH-AHEAD) (= op bytecode/BRANCH-BACK))
-              (let [v (load (p/index at (read c (+ ip 1) pw))) d (read c (+ ip 1 pw) jw) end (+ ip 1 pw jw)]
-                (set! ip (if (truth v) end (if (= op bytecode/BRANCH-AHEAD) (+ end d) (- end d)))))
-            (= op bytecode/JUMP-AHEAD) (set! ip (+ ip 1 jw (read c (+ ip 1) jw)))
-            (= op bytecode/JUMP-BACK)
-              (do (set! (.until s) ip)
-                  (set! ip (- (+ ip 1 jw) (read c (+ ip 1) jw)))
-                  (let [n (+ (get (.rounds c) ip) 1)] (set! (field c rounds) ip n))
-                  (when (and (> rounds 0) (>= (get (.rounds c) ip) rounds))
-                    (set! (.hot s) (bytecode/instruction-at c ip))
-                    (set! (.until s) (bytecode/instruction-at c (.until s)))
-                    (set! (.places s) at)
-                    (return-from :run 0)))
-            (= op bytecode/RETURN)
-              (do (set! result (load (p/index at (read c (+ ip 1) pw))))
-                  (return-from :run 0))
-            (= op bytecode/CAUGHT)
-              (do (store! (p/index at (read c (+ ip 1) pw)) (fail/caught!))
-                  (set! ip (+ ip 1 pw)))
-            (= op bytecode/RAISE)
-              (let [h (handler c ip)]
-                (fail/throw! (load (p/index at (read c (+ ip 1) pw))))
-                (when (< h 0) (set! result heap/RAISED) (return-from :run 0))
-                (set! ip h))
-            :else
-              (let [o (- op bytecode/OPERATIONS) site (get (.sites c) ip) to (read c (+ ip 1) pw)
-                    (mut k) (+ ip 1 pw) n (if (rest o) (let [x (byte c k)] (set! k (+ k 1)) x) (operands o))
-                    x (p/index at places)]
-                (for [j (range 0 n)]
-                  (cond (and (fixed o j) (whole o j)) (do (store! (p/index x j) (read c k ww)) (set! k (+ k ww)))
-                        (fixed o j) (do (store! (p/index x j) (get (.constants c) (read c k cw))) (set! k (+ k cw)))
-                        :else (do (store! (p/index x j) (load (p/index at (read c k pw)))) (set! k (+ k pw)))))
-                ; What the collector finds: the places, and the operands of what is done.
-                (frames/at! activation ip (+ places n))
-                (set! (.top s) (+ base places n))
-                ; Called as compiled code calls it, from no frame of compiled code.
-                (let [v (operate (: 0 u64) o site x n)]
-                  (if (= v heap/RAISED)
-                      (let [h (handler c ip)]
-                        (when (< h 0) (set! result v) (return-from :run 0))
-                        (set! ip h))
-                      (do (store! (p/index at to) v) (set! ip k))))))))
-      0)
-    (set! (.top s) base)
-    result))
+    (for [k (range 0 given)] (store! (p/index at k) (load (p/index words k))))
+    (for [k (range given places)] (store! (p/index at k) heap/ABSENT))
+    (set! (.words here) at)
+    (set! (.count here) places)
+    (if (>= from 0) (get (.starts c) from) 0)))
+;;; Where an error raised by the instruction at `ip` goes on, or -1 where it goes out of the function.
+(defn handler :inline (Never) [(c (ptr Chunk)) (ip i64)] (-> i64)
+  (let [h (get (.handlers c) (bytecode/instruction-at c ip))] (if (< h 0) -1 (get (.starts c) h))))
+;;; The loop with its top at `ip` goes round once more: whether that makes it hot.
+(defn round! :inline (Always) [(c (ptr Chunk)) (ip i64) (rounds i64)] (-> bool)
+  (let [at (p/index (data (slice (.rounds c))) ip) n (+ (load at) 1)] (store! at n) (and (> rounds 0) (>= n rounds))))
+(defn hot! :inline (Never) [(s (ptr Stack)) (c (ptr Chunk)) (ip i64) (back i64) (at (ptr i64))] (-> void)
+  (set! (.hot s) (bytecode/instruction-at c ip))
+  (set! (.until s) (bytecode/instruction-at c back))
+  (set! (.places s) at))
+(defn number [(code (ptr u8)) (at i64) (bytes i64)] (-> i64)
+  (let [(mut x) 0] (for [k (range 0 bytes)] (set! x (| x (<< (cast i64 (load (p/index code (+ at k)))) (* 8 k))))) x))

@@ -13,6 +13,7 @@
 (import "stogir-runtime.lang.types" :as types)
 (import "stogir-runtime.lang.run" :as run)
 (import "stogir-runtime.lang.cases" :as cases)
+(import "stogir-runtime.lang.steps" :as steps)
 (import "stogir-runtime.lang.meanings" :as meanings)
 
 (const NOTATION (include-str "runtime.syntax"))
@@ -46,7 +47,7 @@
   (let [a (expansion-allocator) (mut files) (list [Node]) (mut out) (StringBuilder::new a)]
     (gather! path text (notation) (mut files))
     (let [(mut m) (model/of-files files)]
-      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"stogir-runtime.engine.program\" :as program)\n(import \"stogir-runtime.engine.fiber\" :as fiber)\n(import \"stogir-runtime.engine.symbols\" :as symbols)\n(import \"stogir-runtime.engine.meaning\" :as meaning)\n(import \"stogir-runtime.engine.frames\" :as frames)\n(import \"stogir-runtime.engine.collect\" :as collect)\n(import \"stogir-runtime.engine.bytecode\" :as bytecode)\n(import \"coil.var\" :use [var-static])\n(import \"coil.cc\" :as cc)\n(import \"coil.arraylist\" :use [ArrayList])\n(import \"coil.alloc\" :use [malloc-allocator box!])\n(import \"coil.string\" :use [format StringBuilder])\n")
+      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"stogir-runtime.engine.program\" :as program)\n(import \"stogir-runtime.engine.fiber\" :as fiber)\n(import \"stogir-runtime.engine.symbols\" :as symbols)\n(import \"stogir-runtime.engine.meaning\" :as meaning)\n(import \"stogir-runtime.engine.frames\" :as frames)\n(import \"stogir-runtime.engine.collect\" :as collect)\n(import \"stogir-runtime.engine.bytecode\" :as bytecode)\n(import \"stogir-runtime.engine.interpret\" :as interpret)\n(import \"coil.var\" :use [var-static])\n(import \"coil.cc\" :as cc)\n(import \"coil.arraylist\" :use [ArrayList])\n(import \"coil.alloc\" :use [malloc-allocator box!])\n(import \"coil.string\" :use [format StringBuilder])\n")
       (run/find-runs! (mut m))
       (run/find-raises! (mut m))
       (kinds! (mut out) m)
@@ -96,6 +97,9 @@
         (when (tree/tag? r "tokens") (set! token (tree/text (tree/child r 0))))))
     (when (= token "") (tree/fail item "nothing says what an error is at (tokens RULE)"))
     (format a "\"{}\" \"{}\" \"{}\" \"{}\"" within skip token behind)))
+(defn width [(b Node) (i i64)] (-> i64)
+  (let [n (tree/child (tree/child b i) 0) t (tree/text n)]
+    (cond (= t "1") 1 (= t "2") 2 (= t "3") 3 (= t "4") 4 :else (tree/fail n "an operand takes 1 to 4 bytes"))))
 ;;; The language's bytecode (`bytecode`), if it has one, as the engine has it (engine/bytecode.coil).
 (defn bytecode-text [(m model/Model) (files (ArrayList Node))] (-> String)
   (let [a (expansion-allocator) (mut out) "(defn bytecode-said? [] (-> bool) false)\n(defn meaning-format [] (-> (ptr bytecode/Format)) (meaning/no-format))\n"]
@@ -107,12 +111,13 @@
               (let [k (model/constant-named m (tree/text n))]
                 (when (< k 0) (tree/fail n "the value has no constant of this name"))
                 (format! (mut immediates) " {}" (run/constant-code k))))
-            (set! out (format a "(defn bytecode-said? [] (-> bool) true)\n(defstruct The-format [(made bool) (format bytecode/Format)])\n(def the-format (var-static The-format (zeroed The-format)))\n(defn meaning-format [] (-> (ptr bytecode/Format))\n  (let [f (field the-format cell)]\n  (when (not (.made f))\n    (set! (.made f) true)\n    (set! (.format f) (bytecode/Format :place {} :constant {} :jump {} :whole {} :immediates (bytecode/words [{}]) :constants-said \"{}\" :back-said \"{}\" :ahead-said \"{}\" :locals {} :locals-said \"{}\" :captures {} :captures-said \"{}\" :language (language))))\n  (field f format)))\n"
+            (set! out (format a "(defn bytecode-said? [] (-> bool) true)\n(defstruct The-format [(made bool) (format bytecode/Format)])\n(def the-format (var-static The-format (zeroed The-format)))\n(defn meaning-format [] (-> (ptr bytecode/Format))\n  (let [f (field the-format cell)]\n  (when (not (.made f))\n    (set! (.made f) true)\n    (set! (.format f) (bytecode/Format :place {} :constant {} :jump {} :whole {} :immediates (bytecode/words [{}]) :constants-said \"{}\" :back-said \"{}\" :ahead-said \"{}\" :locals {} :locals-said \"{}\" :captures {} :captures-said \"{}\" :language (language) :run (fnptr-of run-bytecode))))\n  (field f format)))\n{}"
                               (tree/text (tree/child (tree/child b 0) 0)) (tree/text (tree/child (tree/child b 1) 0)) (tree/text (tree/child (tree/child b 2) 0)) (tree/text (tree/child (tree/child b 3) 0))
                               (finish! (mut immediates))
                               (tree/raw (tree/child (tree/child b 1) 1)) (tree/raw (tree/child (tree/child b 2) 1)) (tree/raw (tree/child (tree/child b 2) 2))
                               (tree/text (tree/child (tree/child b 5) 0)) (tree/raw (tree/child (tree/child b 5) 1))
-                              (tree/text (tree/child (tree/child b 6) 0)) (tree/raw (tree/child (tree/child b 6) 1))))))))
+                              (tree/text (tree/child (tree/child b 6) 0)) (tree/raw (tree/child (tree/child b 6) 1))
+                              (steps/steps-text m (steps/Widths :place (width b 0) :constant (width b 1) :jump (width b 2) :whole (width b 3)))))))))
     out))
 ;;; What a meaning calls nil.
 (defn nil-of [(m model/Model)] (-> i64) (let [k (model/constant-named m "Nil")] (if (>= k 0) k (model/constant-named m "Undefined"))))
@@ -199,15 +204,15 @@
     (when (< (nil-of m) 0) (tree/fail item "a meaning's nil is the value's constant Nil or Undefined, and there is neither"))
     (when (< (model/function-named m "symbol") 0) (tree/fail item "the meanings name names, and nothing says what a name is (symbols)"))
     (when (< (model/function-named m "function_of") 0) (tree/fail item "the meanings make functions, and nothing says what one is (functions)"))
-    (format! (mut out) "(const GRAMMAR \"{}\")\n(const meaning-nil {})\n" (escaped (tree/load-text grammar from)) (run/constant-code (nil-of m)))
+    (format! (mut out) "(const GRAMMAR \"{}\")\n(const meaning-nil {})\n" (tree/escaped (tree/load-text grammar from)) (run/constant-code (nil-of m)))
     (push-str! (mut out) "(defn meaning-name [(t String)] (-> i64) (symbols/named (fnptr-of make-symbol) (text/of t)))\n")
-    (let [f (get (.functions (load m)) (model/function-named m "function_of")) (mut given) (StringBuilder::new a) ps ["code" "name" "arity" "kind"]]
+    (let [f (get (.functions (load m)) (model/function-named m "function_of")) (mut given) (StringBuilder::new a) ps ["code" "name" "arity" "kind" "(if (= source 0) (text/of \"\") (load (p/cast (ptr heap/Bytes) source)))" "from" "to"]]
       (for [i (range 0 (len (.params f)))]
         (let [t (.type (get (.params f) i))]
           (format! (mut given) " {}" (match t
                                        (model/Type::Maybe [_] (format a "(heap/object-or-none {})" (get ps i)))
                                        (_ (if (types/reference? t) (format a "(heap/object {})" (get ps i)) (get ps i)))))))
-      (format! (mut out) "(defn make-function :cc (cc/NativeCc::C) [(code i64) (name i64) (arity i64) (kind i64)] (-> i64) {})\n"
+      (format! (mut out) "(defn make-function :cc (cc/NativeCc::C) [(code i64) (name i64) (arity i64) (kind i64) (source i64) (from i64) (to i64)] (-> i64) {})\n"
                (if (types/reference? (.gives f)) (format a "(heap/value (fn-function_of{}))" (finish! (mut given))) (format a "(fn-function_of{})" (finish! (mut given))))))
     (when (>= (model/function-named m "global") 0)
       (push-str! (mut out) "(defn make-global :cc (cc/NativeCc::C) [(t heap/Bytes)] (-> i64) (heap/value (fn-global (heap/object (symbols/named (fnptr-of make-symbol) t)))))\n")
@@ -221,7 +226,7 @@
     (format! (mut out) "(defn code-of-text [(path String) (text String) (kind String) (said (mut (ArrayList meaning/Said)))] (-> i64)\n  (heap/lasting!)
   (let [source (meaning/parse (meaning-tables) path text)]\n    (let [code- (if (meaning/broken? source)\n        (do (for [e (meaning/syntax-said source)] (push! (mut said) e)) 0)\n        (let [one (meaning-pass source kind (meaning/no-captured) true) two (meaning-pass source kind (meaning/captured-of one) false)]\n          (if (meaning/refused? two)\n              (do (for [e (meaning/refused-said source two)] (push! (mut said) e)) 0)\n              (meaning/script! two))))] (heap/lasted!) code-)))\n")
     ; The same for a program that runs: the function it is, or none.
-    (push-str! (mut out) "(defn compile-later :cc (cc/NativeCc::C) [(t heap/Bytes) (path heap/Bytes)] (-> i64)\n  (let [(mut said) (ArrayList::new [meaning/Said] (malloc-allocator)) name (text/as-string path) code (code-of-text name (text/as-string t) \"chunk\" (mut said))]\n    (if (= code 0) (do (meaning/refused! (said-text name (get said 0))) heap/ABSENT) (make-function code 0 0 (meaning-name \"chunk\")))))\n")
+    (push-str! (mut out) "(defn compile-later :cc (cc/NativeCc::C) [(t heap/Bytes) (path heap/Bytes)] (-> i64)\n  (let [(mut said) (ArrayList::new [meaning/Said] (malloc-allocator)) name (text/as-string path) code (code-of-text name (text/as-string t) \"chunk\" (mut said))]\n    (if (= code 0) (do (meaning/refused! (said-text name (get said 0))) heap/ABSENT) (make-function code 0 0 (meaning-name \"chunk\") 0 0 0))))\n")
     (push-str! (mut out) "(defn run-script :cc (cc/NativeCc::C) [(code i64)] (-> i64) (meaning/run! code meaning-nil))\n")
     (let [(mut starts) (StringBuilder::new a) m (load m)]
       (when (!= (>= (model/function-named m "raises") 0) (>= (model/function-named m "uncaught") 0)) (tree/fail item "a language that says what an error is to a program says also what one ends with (raises, uncaught)"))
@@ -238,16 +243,6 @@
       (format! (mut starts) "  (meaning/later! (fnptr-of compile-later))\n  (let [(mut said) (ArrayList::new [meaning/Said] (malloc-allocator)) code (code-of-text path text \"script\" (mut said))]\n    (when (= code 0) (say! path said))\n    (when (= ({} code) heap/RAISED) (fail/uncaught!))\n    0))\n" (if (>= (model/function-named m "fibers") 0) "fiber/run-script!" "run-script"))
     (format! (mut out) "(defn run-program [(path String) (text String) (way i64)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds) (collect/start!))\n  (program/start! (language))\n  (when (bytecode-said?) (program/bytecode! (load (meaning-format)) way))\n{}  (fail/failing! (fnptr-of trace) RUNTIME-STATUS)\n{}" (limit-text files) (finish! (mut starts))))
     (finish! (mut out))))
-(defn escaped [(text String)] (-> String)
-  (let [(mut out) (StringBuilder::new (expansion-allocator))]
-    (for [i (range 0 (len text))]
-      (let [ch (get text i)]
-        (cond (= ch #\\) (push-str! (mut out) "\\\\")
-              (= ch #\") (push-str! (mut out) "\\\"")
-              (= ch #\newline) (push-str! (mut out) "\\n")
-              :else (push! (mut out) ch))))
-    (finish! (mut out))))
-
 ;;; What each kind of object is made of, for the collector.
 (defn kinds! [(out (mut StringBuilder)) (m model/Model)] (-> void)
   (for [i (range 0 (len (.objects m)))]

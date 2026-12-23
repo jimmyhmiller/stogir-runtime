@@ -22,7 +22,8 @@
     (Type::Object [i] (match b (Type::Object [j] (= i j)) (_ false)))
     (Type::Constant [i] (match b (Type::Constant [j] (= i j)) (_ false)))
     (Type::Maybe [x] (match b (Type::Maybe [y] (same? (load x) (load y))) (_ false)))
-    (Type::Many [x] (match b (Type::Many [y] (same? (load x) (load y))) (_ false)))))
+    (Type::Many [x] (match b (Type::Many [y] (same? (load x) (load y))) (_ false)))
+    (Type::Lane [x] (match b (Type::Lane [y] (= x y)) (_ false)))))
 
 (defn text [(m Model) (t Type)] (-> String)
   (match t
@@ -31,7 +32,13 @@
     (Type::Object [i] (.name (get (.objects m) i)))
     (Type::Constant [i] (get (.constants m) i))
     (Type::Maybe [of] (format (expansion-allocator) "{}?" (text m (load of))))
-    (Type::Many [of] (format (expansion-allocator) "[{}]" (text m (load of))))))
+    (Type::Many [of] (format (expansion-allocator) "[{}]" (text m (load of))))
+    (Type::Lane [sort] (format (expansion-allocator) "Bytes as {}" sort))))
+
+;;; The sorts of numbers there are in bytes: whole ones without a sign and with, and others.
+(const LANES ["u8" "i8" "u16" "i16" "u32" "i32" "f32" "f64"])
+(defn lane? [(name String)] (-> bool) (let [(mut is) false] (for [l LANES] (when (= l name) (set! is true))) is))
+(defn lane-type [(sort String)] (-> Type) (if (= (get sort 0) #\f) (Type::Float) (Type::Int)))
 
 ;;; What it is in Coil.
 (defn coil [(t Type)] (-> String)
@@ -40,7 +47,7 @@
     (Type::Bytes [] "heap/Bytes") (Type::Code [] "i64") (Type::Words [] "heap/Words") (Type::Native [] "i64") (Type::Any [] "i64") (Type::Constant [_] "i64")
     (Type::Object [_] "(ptr heap/Object)")
     (Type::Maybe [of] (coil (load of)))
-    (Type::Many [_] "heap/Buffer")))
+    (Type::Many [_] "heap/Buffer") (Type::Lane [_] "heap/Bytes")))
 
 (defn words [(t Type)] (-> i64) (match t (Type::Bytes [] 2) (Type::Many [_] 2) (_ 1)))
 

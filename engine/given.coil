@@ -13,17 +13,20 @@
 
 (defstruct Time [(seconds i64) (nanoseconds i64)])
 (extern clock_gettime :cc (cc/NativeCc::C) [i32 (ptr Time)] (-> i32))
-(const MONOTONIC (: 1 i32))
+;;; The clock that only goes forward, by the number each system has for it.
+(import "coil.os" :as os)
+(defn monotonic [] (-> Code) (os/os-pick `1 `6 `6))
 
 ;;; Seconds since some time before the program began.
 (defn seconds [] (-> f64)
   (let [(mut t) (Time :seconds 0 :nanoseconds 0)]
-    (when (!= (clock_gettime MONOTONIC (mut t)) (: 0 i32)) (panic "the time cannot be read"))
+    (when (!= (clock_gettime (monotonic) (mut t)) (: 0 i32)) (panic "the time cannot be read"))
     (+ (cast f64 (.seconds t)) (/ (cast f64 (.nanoseconds t)) 1000000000.0))))
 
 ;;; A number as C's printf writes it with %g.
 (defn number_text [(x f64)] (-> heap/Bytes) (text/number x))
 (defn print [(b heap/Bytes)] (-> void) (text/print! b))
+(defn print_error [(b heap/Bytes)] (-> void) (text/print-to! (: 2 i32) b))
 ;;; FNV-1a of a text's bytes, in 32 bits.
 (defn text_hash [(t heap/Bytes)] (-> i64) (symbols/hash t))
 
@@ -140,6 +143,20 @@
 (defn number_atan [(x f64)] (-> f64) (atan x))
 (extern sinh :cc (cc/NativeCc::C) [f64] (-> f64))
 (defn number_sinh [(x f64)] (-> f64) (sinh x))
+(extern cbrt :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_cbrt [(x f64)] (-> f64) (cbrt x))
+(extern expm1 :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_expm1 [(x f64)] (-> f64) (expm1 x))
+(extern hypot :cc (cc/NativeCc::C) [f64 f64] (-> f64))
+(defn number_hypot [(x f64) (y f64)] (-> f64) (hypot x y))
+(extern log1p :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_log1p [(x f64)] (-> f64) (log1p x))
+(extern asinh :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_asinh [(x f64)] (-> f64) (asinh x))
+(extern acosh :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_acosh [(x f64)] (-> f64) (acosh x))
+(extern atanh :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_atanh [(x f64)] (-> f64) (atanh x))
 (extern cosh :cc (cc/NativeCc::C) [f64] (-> f64))
 (defn number_cosh [(x f64)] (-> f64) (cosh x))
 (extern tanh :cc (cc/NativeCc::C) [f64] (-> f64))

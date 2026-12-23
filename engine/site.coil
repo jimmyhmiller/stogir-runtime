@@ -102,6 +102,20 @@
 (defn key-of [(e (ptr i64))] (-> i64) (load (p/index e 1)))
 ;;; Whether the case goes on once so many of its keys are the entry's.
 (defn goes-on? [(e (ptr i64)) (keys i64)] (-> bool) (or (none? e) (!= (load (p/index e 2)) (- 0 keys))))
+;;; The entry of case `case` with `key` as its first, or none.
+(defn entry-of :inline (Always) [(site (ptr i64)) (case i64) (key i64)] (-> (ptr i64))
+  (if (none? site) (none)
+      (let [e (p/index site 1)]
+        ; Most places meet one kind of thing, whose entry is the first.
+        (if (and (= (load (p/index e 1)) key) (and (= (load e) case) (> (load site) 0))) e (other-entry site case key)))))
+(defn other-entry :inline (Never) [(site (ptr i64)) (case i64) (key i64)] (-> (ptr i64))
+  (let [n (load site) (mut j) 1 (mut found) (none)]
+    (while (< j n)
+      (let [e (p/index site (+ 1 (* j WIDTH)))]
+        (if (and (= (load (p/index e 1)) key) (= (load e) case)) (do (set! found e) (set! j n)) (set! j (+ j 1)))))
+    found))
+;;; What an entry has, in that order (`found` is the same of what may be none).
+(defn had :inline (Always) [(e (ptr i64)) (i i64)] (-> i64) (load (p/index e (+ 4 i))))
 ;;; Of no entry, 0: code that has no entry to go by is never run (cases.coil).
 (defn found [(e (ptr i64)) (i i64)] (-> i64)
   (when (or (< i 0) (>= i FOUND)) (panic "an entry of a site has no word {}" i))
@@ -154,8 +168,10 @@
 (defn same-words? [(e (ptr i64)) (words (slice i64))] (-> bool)
   (let [(mut same) true] (for [i (range 0 FOUND)] (when (!= (load (p/index e (+ 4 i))) (get words i)) (set! same false))) same))
 ;;; `fits`: 1, or minus how many keys there were where it was found that the case does not fit.
-(defn remember! [(site (ptr i64)) (case i64) (key i64) (what i64) (fits i64) (words (slice i64))] (-> void)
-  (when (and (not (none? site)) (< (entries site) ENTRIES))
+(defn remember! :inline (Always) [(site (ptr i64)) (case i64) (key i64) (what i64) (fits i64) (words (slice i64))] (-> void)
+  (when (not (none? site)) (remember-new! site case key what fits words)))
+(defn remember-new! :inline (Never) [(site (ptr i64)) (case i64) (key i64) (what i64) (fits i64) (words (slice i64))] (-> void)
+  (when (< (entries site) ENTRIES)
     (let [(mut known) false]
       (for [j (range 0 (entries site))]
         (let [e (entry site j)] (when (and (= (case-of e) case) (and (= (key-of e) key) (and (= (load (p/index e 2)) fits) (same-words? e words)))) (set! known true))))

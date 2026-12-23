@@ -3,6 +3,8 @@ given seconds(): Float
 given number_text(x: Float): Bytes
 # Writes the text to the standard output.
 given print(text: Bytes)
+# The same to where errors go.
+given print_error(text: Bytes)
 # FNV-1a, as clox hashes a string.
 given text_hash(text: Bytes): Int
 
@@ -59,6 +61,13 @@ given number_asin(x: Float): Float
 given number_acos(x: Float): Float
 given number_atan(x: Float): Float
 given number_sinh(x: Float): Float
+given number_log1p(x: Float): Float
+given number_cbrt(x: Float): Float
+given number_expm1(x: Float): Float
+given number_hypot(x: Float, y: Float): Float
+given number_asinh(x: Float): Float
+given number_acosh(x: Float): Float
+given number_atanh(x: Float): Float
 given number_cosh(x: Float): Float
 given number_tanh(x: Float): Float
 given number_exp(x: Float): Float

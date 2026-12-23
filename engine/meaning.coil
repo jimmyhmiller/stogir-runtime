@@ -31,14 +31,15 @@
 ;;; ---- nodes ------------------------------------------------------------------------------------------
 ;;; What the compiler knows of a language's nodes, made once: the tags its meanings name, each by its number (0 is any
 ;;; other); whether one is `through` and whether what is wrong is said once in it (`once in`), by those; and the
-;;; patterns, each list of them by its number.
-(defstruct Tables [(made bool) (tags (ArrayList String)) (through (ArrayList bool)) (once (ArrayList bool)) (lists (ArrayList List))
+;;; patterns, each list of them by its number. `cut`: a node of this tag that has one part means what that part does, and no pattern
+;;; is of one with one part: so the part is there in its place (`index!`), and no question goes through it.
+(defstruct Tables [(made bool) (tags (ArrayList String)) (through (ArrayList bool)) (cut (ArrayList bool)) (once (ArrayList bool)) (lists (ArrayList List))
                    (grammar peg/Grammar) (recovery parse/Recovery)])
 ;;; `lines`: where each line of the text begins. `errors`: what the grammar finds wrong in it (engine/parse.coil).
-;;; Of each node, by its number: its tag's (`tags`), where its children begin in `kids`, how many there are, and the tags there are in it, itself
+;;; `whole`: the text as the language has it. Of each node, by its number: what it is a part of (`parents`), its tag's (`tags`), where its children begin in `kids`, how many there are, and the tags there are in it, itself
 ;;; and however deep, each a bit by its number's last six (`has`).
-(defstruct Source [(path String) (text String) (tree peg/Tree) (tables (ptr Tables)) (lines (ArrayList i64)) (errors (ArrayList parse/Error))
-                   (tags (ptr i64)) (kids (ptr Node)) (starts (ptr i64)) (counts (ptr i64)) (has (ptr i64))])
+(defstruct Source [(path String) (text String) (whole heap/Bytes) (tree peg/Tree) (tables (ptr Tables)) (lines (ArrayList i64)) (errors (ArrayList parse/Error))
+                   (tags (ptr i64)) (kids (ptr Node)) (parents (ptr i64)) (starts (ptr i64)) (counts (ptr i64)) (has (ptr i64))])
 (defstruct Node [(source (ptr Source)) (id i64)])
 (defn tag [(n Node)] (-> String) (.tag (get (.nodes (.tree (.source n))) (.id n))))
 (defn tag-number [(n Node)] (-> i64) (load (p/index (.tags (.source n)) (.id n))))
@@ -52,14 +53,22 @@
     (for [i (range 1 (len (.tags t)))] (set! (mut numbers) (get (.tags t) i) i))
     (set! (.tags s) (words n))
     (set! (.starts s) (words n))
+    (set! (.parents s) (words n))
+    (store! (.parents s) 0)
     (set! (.counts s) (words n))
     (set! (.has s) (words n))
     (set! (.kids s) (p/cast (ptr Node) (heap/memory! (* (p/sizeof Node) (max n 1)))))
+    (for [i (range 0 n)] (store! (p/index (.tags s) i) (match (get numbers (.tag (get nodes i))) (Some [k] k) (None [] 0))))
     (for [i (range 0 n)]
       (let [node (get nodes i) (mut kid) (+ i 1) from next]
-        (store! (p/index (.tags s) i) (match (get numbers (.tag node)) (Some [k] k) (None [] 0)))
         (while (< kid (.end node))
-          (store! (p/index (.kids s) next) (Node :source s :id kid))
+          (let [(mut whole) kid]
+            (store! (p/index (.parents s) kid) i)
+            ; One that has one part, and is nothing besides.
+            (while (and (get (.cut t) (load (p/index (.tags s) whole))) (and (< (+ whole 1) (.end (get nodes whole))) (= (.end (get nodes (+ whole 1))) (.end (get nodes whole)))))
+              (set! whole (+ whole 1))
+              (store! (p/index (.parents s) whole) i))
+            (store! (p/index (.kids s) next) (Node :source s :id whole)))
           (set! next (+ next 1))
           (set! kid (max (+ kid 1) (.end (get nodes kid)))))
         (store! (p/index (.starts s) i) from)
@@ -110,8 +119,9 @@
 ;;; The numbers of the operations closures and cells are made with, and the words of its constants.
 (defstruct Operations [(closure i64) (capture i64) (cell i64) (captured i64) (get-cell i64) (set-cell i64)
                        (yes i64) (no i64) (nil i64)
-                       ; What a function is to the language, made of its code, name, arity and kind (`functions`).
-                       (function (fnptr (cc/NativeCc::C) [i64 i64 i64 i64] i64))])
+                       ; What a function is to the language, made of its code, name, arity and kind, the text it is
+                       ; written in (a pointer to it), and from where in that to where (`functions`).
+                       (function (fnptr (cc/NativeCc::C) [i64 i64 i64 i64 i64 i64 i64] i64))])
 
 ;;; ---- compiling --------------------------------------------------------------------------------------------
 ;;; A variable: its place, which holds a cell where `cell`; and the number of its declaration, the
@@ -514,9 +524,10 @@
     (set! (.current c) (.outer x))
     f))
 ;;; A closure of `f`, ended just now, in the function around it: what its captures are found from here.
-(defn closure! [(c (ptr Compiling)) (made ir/Function) (inner i64) (name i64) (arity i64) (kind i64)] (-> i64)
+(defn closure! [(c (ptr Compiling)) (made ir/Function) (inner i64) (name i64) (arity i64) (kind i64) (at Node)] (-> i64)
   (let [o (.operations c) captures (.captures (get (.contexts c) inner))
-        function (if (.first c) (.nil o) (let [make (.function o)] (make (program/code! made) name arity kind)))
+        function (if (.first c) (.nil o) (let [make (.function o)] (let [s (.source at) span (.span (get (.nodes (.tree s)) (.id at)))]
+                                     (make (program/code! made) name arity kind (p/cast i64 (field s whole)) (.lo span) (.hi span)))))
         closure (operate! c (.closure o) (args [function (len captures)]))]
     (for [i (range 0 (len captures))]
       (let [k (get captures i)
@@ -528,6 +539,11 @@
         (operate! c (.capture o) (args [closure i cell]))
         (do)))
     closure))
+;;; The node whose text a closure of `n` is written as: what `n` is a part of, or the nearest around it that fits list `k`.
+(defn written-in [(c (ptr Compiling)) (n Node) (k i64)] (-> Node)
+  (let [s (.source n) (mut at) (load (p/index (.parents s) (.id n)))]
+    (when (>= k 0) (while (and (> at 1) (not (fits-one? c (Node :source s :id at) k))) (set! at (load (p/index (.parents s) at)))))
+    (Node :source s :id at)))
 (defn current [(c (ptr Compiling))] (-> i64) (.current c))
 
 ;;; ---- refusals -----------------------------------------------------------------------------------------------------
@@ -571,16 +587,18 @@
   (let [(mut spread) -1] (for [i (range 0 (len parts))] (when (all? (get parts i)) (set! spread i))) spread))
 
 ;;; The tables of a language: its tags are there, and then each list, in order.
-(defn tables! [(t (ptr Tables)) (tags (slice String)) (through (slice String)) (once (slice String)) (notation String) (within String) (skip String) (token String) (behind String)] (-> void)
+(defn tables! [(t (ptr Tables)) (tags (slice String)) (through (slice String)) (cut (slice String)) (once (slice String)) (notation String) (within String) (skip String) (token String) (behind String)] (-> void)
   (let [a (malloc-allocator)]
     (set! (.tags t) (ArrayList::new [String] a))
     (set! (.through t) (ArrayList::new [bool] a))
     (set! (.once t) (ArrayList::new [bool] a))
+    (set! (.cut t) (ArrayList::new [bool] a))
     (set! (.lists t) (ArrayList::new [List] a))
     (push! (field t tags) "")
     (for [x tags] (push! (field t tags) x))
     (for [x (.tags t)]
       (push! (field t through) (among? through x))
+      (push! (field t cut) (and (among? cut x) (not (among? once x))))
       (push! (field t once) (among? once x)))
     (match (grammar/read notation a)
       (Err [d] (panic "the grammar of the language: {}" (.message d)))
@@ -588,10 +606,18 @@
     (set! (.made t) true)))
 (defn among? [(all (slice String)) (x String)] (-> bool)
   (let [(mut is) false] (for [y all] (when (= x y) (set! is true))) is))
+;;; The nodes a pattern is of are there for it, if it may be of one with one part.
+(defn not-cut! [(t (ptr Tables)) (p Pattern)] (-> void)
+  (when (= (.kind p) NODE)
+    (let [n (len (.parts p)) (mut many) 0]
+      (for [x (.parts p)] (when (all? x) (set! many (+ many 1))))
+      (when (and (<= (- n many) 1) (or (> many 0) (= n 1))) (set! (field t cut) (.tag p) false))))
+  (for [x (.parts p)] (not-cut! t x)))
 (defn list! [(t (ptr Tables)) (patterns (slice Pattern))] (-> void)
   (let [a (malloc-allocator) (mut all) (ArrayList::new [Pattern] a) (mut by) (ArrayList::new [i64] a) (mut has) 0]
     (for [p patterns]
       (push! (mut all) p)
+      (not-cut! t p)
       (set! has (if (= (.kind p) NODE) (| has (tag-bit (.tag p))) -1)))
     (for [k (range 0 (len (.tags t)))]
       (let [(mut is) (if (get (.through t) k) THROUGH NO)]
@@ -726,8 +752,8 @@
 ;;; The tree the grammar makes of a program's text, or the program ends with what is wrong there.
 (defn parse [(t (ptr Tables)) (path String) (program String)] (-> (ptr Source))
   (let [a (malloc-allocator) parsed (parse/parse (.grammar t) (.recovery t) program (ArrayList::new [i64] a)) no (p/cast (ptr i64) 0)
-        s (box! a Source (Source :path path :text program :tree (.tree parsed) :tables t :lines (line-starts program) :errors (.errors parsed)
-                                 :tags no :kids (p/cast (ptr Node) 0) :starts no :counts no :has no))]
+        s (box! a Source (Source :path path :text program :whole (text/of program) :tree (.tree parsed) :tables t :lines (line-starts program) :errors (.errors parsed)
+                                 :tags no :kids (p/cast (ptr Node) 0) :parents no :starts no :counts no :has no))]
     (index! s)
     s))
 (defn broken? [(s (ptr Source))] (-> bool) (> (len (.errors s)) 0))

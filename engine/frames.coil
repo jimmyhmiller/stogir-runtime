@@ -11,28 +11,31 @@
 (import "coil.var" :use [var-static])
 (import "native-backend.jit.code" :as code)
 (import "native-backend.jit.stack" :as stack)
+(import "native-backend.jit.states" :as states)
 (import "coil.primitive" :as p)
 
 ;;; A function's code, and for each of its mapped calls, which instruction of its IR it is of, and in
 ;;; which functions built in it in place, innermost first, each word and instruction (`chains`).
 (defstruct Known [(code (ptr code/Made)) (function i64) (sites (ArrayList i64)) (chains (ArrayList (ArrayList i64)))])
 ;;; A function entered and not yet returned from: its word, whether it runs as compiled code, and
-;;; if it does not, where in its bytecode it is, and its words: `count` from `words` have values;
-;;; and the record of the call of the runtime from compiled code it is inside, or 0.
-(defstruct Activation [(function i64) (compiled bool) (at i64) (words (ptr i64)) (count i64) (outer u64) (instead bool)])
-(defstruct Frames [(started bool) (records (ArrayList u64)) (stack stack/Stack) (codes code/Codes) (known (ArrayList Known))
+;;; if it does not, where it is, as what runs it says; and the record of the call of the runtime from compiled code it is inside, or 0.
+(defstruct Activation [(function i64) (compiled bool) (here (ptr Here)) (outer u64) (instead bool)])
+;;; Where in its bytecode a function is, and its words: `count` from `words` have values.
+(defstruct Here [(at i64) (words (ptr i64)) (count i64)])
+(defstruct Frames [(started bool) (records (ArrayList Record)) (stack stack/Stack) (codes code/Codes) (known (ArrayList Known))
                    (activations (ArrayList Activation))])
+;;; A call of the runtime: the frame record of the compiled code it is from, or 0 where it is from none; and that of the innermost
+;;; call there is from compiled code, this one or one before it, or 0.
+(defstruct Record [(from u64) (compiled u64)])
 (def the-frames (var-static Frames (zeroed Frames)))
-(defn frames [] (-> (ptr Frames))
-  (let [f (field the-frames cell)]
-    (when (not (.started f))
-      (set! (.records f) (ArrayList::new [u64] (malloc-allocator)))
-      (set! (.stack f) (stack/stack))
-      (set! (.codes f) (code/codes))
-      (set! (.known f) (ArrayList::new [Known] (malloc-allocator)))
-      (set! (.activations f) (ArrayList::new [Activation] (malloc-allocator)))
-      (set! (.started f) true))
-    f))
+(defn frames :inline (Always) [] (-> (ptr Frames)) (let [f (field the-frames cell)] (when (not (.started f)) (start! f)) f))
+(defn start! :inline (Never) [(f (ptr Frames))] (-> void)
+  (set! (.records f) (ArrayList::new [Record] (malloc-allocator)))
+  (set! (.stack f) (stack/stack))
+  (set! (.codes f) (code/codes))
+  (set! (.known f) (ArrayList::new [Known] (malloc-allocator)))
+  (set! (.activations f) (ArrayList::new [Activation] (malloc-allocator)))
+  (set! (.started f) true))
 
 ;;; Code that is made, which stays as long as the program: `function` is the word the program has
 ;;; for it (engine/program.coil).
@@ -48,38 +51,46 @@
     (get (.known f) found)))
 
 ;;; What of this is a fiber's own (engine/fiber.coil): its calls of the runtime, and its functions.
-(defstruct Own [(records (ArrayList u64)) (stack stack/Stack) (activations (ArrayList Activation))])
-(defn own-new [] (-> Own) (Own :records (ArrayList::new [u64] (malloc-allocator)) :stack (stack/stack) :activations (ArrayList::new [Activation] (malloc-allocator))))
+(defstruct Own [(records (ArrayList Record)) (stack stack/Stack) (activations (ArrayList Activation))])
+(defn own-new [] (-> Own) (Own :records (ArrayList::new [Record] (malloc-allocator)) :stack (stack/stack) :activations (ArrayList::new [Activation] (malloc-allocator))))
 (defn own [] (-> Own) (let [f (frames)] (Own :records (.records f) :stack (.stack f) :activations (.activations f))))
 (defn own! [(o Own)] (-> void)
   (let [f (frames)] (set! (.records f) (.records o)) (set! (.stack f) (.stack o)) (set! (.activations f) (.activations o))))
 (defn free-own! [(o (ptr Own))] (-> void) (free! (field o records)) (stack/free-stack! (field o stack)) (free! (field o activations)))
 
-(defn from! [(record u64)] (-> void) (push! (field (frames) records) record))
-(defn back! [] (-> void) (pop! (field (frames) records)) (do))
+(defn from! :inline (Always) [(record u64)] (-> void)
+  (push! (field (frames) records) (Record :from record :compiled (if (= record (: 0 u64)) (compiled-record) record))))
+(defn back! :inline (Always) [] (-> void) (pop! (field (frames) records)) (do))
+(defn last-record :inline (Always) [] (-> Record)
+  (let [f (frames) n (len (.records f))] (if (= n 0) (Record :from (: 0 u64) :compiled (: 0 u64)) (get (.records f) (- n 1)))))
 ;;; The record of the runtime's innermost call, or 0 where there is none or it is not from compiled
 ;;; code (the interpreter's calls of the runtime have none).
-(defn record [] (-> u64) (let [f (frames)] (if (= (len (.records f)) 0) (: 0 u64) (get (.records f) (- (len (.records f)) 1)))))
+(defn record [] (-> u64) (.from (last-record)))
 ;;; The record of the innermost call from compiled code, or 0 where there is none.
-(defn compiled-record [] (-> u64)
-  (let [f (frames) (mut r) (: 0 u64)]
-    (for [x (.records f)] (when (!= x (: 0 u64)) (set! r x)))
-    r))
+(defn compiled-record :inline (Always) [] (-> u64) (.compiled (last-record)))
+
+;;; What the call of the runtime with `record`, straight from compiled code, shows: the `i`th value goes to `words` at
+;;; `places[i]`, of `count`.
+(defn shown! [(record u64) (count i64) (places (ptr i64)) (words (ptr i64))] (-> void)
+  (let [f (code/caller record)]
+    (match (code/find (field (frames) codes) (.at f))
+      (Some [c]
+        (let [s (code/site-of c f)]
+          (when (!= (cast i64 (.places s)) count) (panic "a call shows {} values, and the map of it has {}" count (.places s)))
+          (for [i (range 0 count)]
+            (store! (p/index words (load (p/index places i))) (p/cast i64 (states/value-in f (get (.places (.table (load c))) (+ (cast i64 (.place s)) i))))))))
+      (None [] (panic "code that is left is not known")))))
 
 ;;; ---- activations ------------------------------------------------------------------------------
-(defn activate! [(function i64) (compiled bool) (instead bool)] (-> i64)
-  (let [f (frames)] (push! (field f activations) (Activation :function function :compiled compiled :at 0 :words (p/cast (ptr i64) 0) :count 0 :outer (compiled-record) :instead instead)) (- (len (.activations f)) 1)))
+(defn activate! [(function i64) (compiled bool) (instead bool) (here (ptr Here))] (-> i64)
+  (let [f (frames)] (push! (field f activations) (Activation :function function :compiled compiled :here here :outer (compiled-record) :instead instead)) (- (len (.activations f)) 1)))
 (defn deactivate! [] (-> void) (pop! (field (frames) activations)) (do))
-(defn at! [(activation i64) (at i64) (count i64)] (-> void)
-  (let [x (elem (field (frames) activations) activation)] (set! (.at x) at) (set! (.count x) count)))
 ;;; The activation goes on as bytecode again.
 (defn interpreted! [(activation i64)] (-> void)
   (let [x (elem (field (frames) activations) activation)] (set! (.compiled x) false)))
 ;;; The activation goes on as compiled code.
 (defn compiled! [(activation i64)] (-> void)
-  (let [x (elem (field (frames) activations) activation)] (set! (.compiled x) true) (set! (.count x) 0)))
-(defn words! [(activation i64) (words (ptr i64)) (count i64)] (-> void)
-  (let [x (elem (field (frames) activations) activation)] (set! (.words x) words) (set! (.count x) count)))
+  (let [x (elem (field (frames) activations) activation)] (set! (.compiled x) true)))
 (defn activations [] (-> (ArrayList Activation)) (.activations (frames)))
 
 ;;; Around compiled code that the runtime runs: the frames of compiled code that called the
