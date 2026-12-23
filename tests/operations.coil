@@ -124,7 +124,7 @@
 ;;; a function of its other operands.
 (defn operation! [(c (ptr Compiled)) (operation i64) (fixed (slice i64)) (s (ptr i64)) (level i64)] (-> code/Made)
   (let [(mut func) (cir/Func::new) f (p/cast (ptr cir/Func) (mut func))
-        (mut builder) (build/Builder :plain false :f f :runtime (data (slice (.runtime c))) :yes ops/constant-True :no ops/constant-False :maps (build/no-maps) :now 0 :sites (build/no-sites) :gives (build/no-gives) :calls 0 :made (.made (load c))
+        (mut builder) (build/Builder :plain false :gave 0 :f f :runtime (data (slice (.runtime c))) :yes ops/constant-True :no ops/constant-False :maps (build/no-maps) :now 0 :sites (build/no-sites) :gives (build/no-gives) :calls 0 :made (.made (load c))
                                  :inline (fnptr-of build/no-inline) :context (p/cast (ptr i8) 0) :chain (build/no-chain) :chains (build/no-chains))
         b (p/cast (ptr build/Builder) (mut builder))
         (mut x) (ArrayList::new [build/X] (malloc-allocator))]

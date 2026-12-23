@@ -7,7 +7,8 @@
 ;;;   - the values in the frames of compiled code, as the maps of their calls say (engine/frames.coil);
 ;;;   - the places of each function run as bytecode, and the operands of what it is doing;
 ;;;   - the words of every function of the program (its constants and fixed operands);
-;;;   - what every site remembers, which compiled code may take for granted (engine/site.coil);
+;;;   - what every site remembers, which compiled code may take for granted (engine/site.coil), and
+;;;     the answers of pure functions compiled code keeps;
 ;;;   - the same of each fiber that waits (engine/fiber.coil): of those that sent to the one that runs, and
 ;;;     of the others an object has that is reached;
 ;;;   - what is given and still wanted (engine/program.coil), and what functions of the runtime hold;
@@ -32,6 +33,7 @@
   (when (not (.started (fiber/fibers))) (hands!))
   (for [c (program/functions)] (function! (.function (load c))))
   (for [s (site/all)] (site/each-held s (fnptr-of held!)))
+  (site/each-kept (fnptr-of held!))
   (table! (symbols/table))
   (table! (symbols/globals))
   (for [o (.held (load (heap/heap)))] (heap/mark-object! o))

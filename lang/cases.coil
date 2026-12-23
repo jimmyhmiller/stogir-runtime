@@ -161,11 +161,6 @@
         (Type::Float [] (format a "(heap/bits {})" code))
         (Type::Truth [] (format a "(if {} 1 0)" code))
         (_ (tree/fail at "this cannot be remembered at a site"))))))
-;;; What a remembered word of type `t` is to the collector (engine/site.coil): an object's
-;;; address (REFERENCE), a value (VALUE), or neither.
-(defn what-of [(t Type)] (-> i64)
-  (if (types/reference? t) 1
-      (match t (Type::Any [] 2) (Type::Constant [_] 2) (Type::Maybe [_] 2) (_ 0))))
 (defn from-word [(at Node) (t Type) (word String)] (-> String)
   (let [a (expansion-allocator)]
     (if (types/reference? t) (format a "(build/object-of b (p/cast (ptr heap/Object) {}))" word)
@@ -190,9 +185,9 @@
             (let [x (run/made! (mut s) (tree/child g 1)) code (run/declare! (mut s) (tree/name-of g) (.type x))]
               (format! (mut out) "(let [(mut {}) {}] " code (.code x))
               (when (tree/tag? g "per") (set! keys (+ keys 1)))
-              (when (and (tree/tag? g "per") (= keys 1)) (set! key (word-of g (.type x) code)) (set! what (what-of (.type x))))
+              (when (and (tree/tag? g "per") (= keys 1)) (set! key (word-of g (.type x) code)) (set! what (run/what-of (.type x))))
               (when (or (get (.found keyed) i) (and (tree/tag? g "per") (> keys 1)))
-                (set! whats (| whats (<< (what-of (.type x)) (* 2 (+ 1 (len words))))))
+                (set! whats (| whats (<< (run/what-of (.type x)) (* 2 (+ 1 (len words))))))
                 (push! (mut words) (word-of g (.type x) code))))
             (let [test (guard! (mut s) g)]
               (if (and (get (.held keyed) i) (= found ""))
@@ -205,7 +200,8 @@
           (format! (mut out) "(site/taken! site {}) " k)
           (when (.keyed keyed)
             (format! (mut out) "(site/remember! site {} {} {} 1 {}) " k key (| what whats) (found-text words)))
-          (format! (mut out) "(return-from :whole {})" (gives s (tree/child c 1) x))))
+          (let [what (gives s (tree/child c 1) x)]
+            (if (reads? c x) (format! (mut out) "(return-from :whole (site/gave! site {}))" what) (format! (mut out) "(return-from :whole {})" what)))))
     (for [_ (range 0 open)] (push-str! (mut out) ")"))
     (finish! (mut out))))
 
@@ -215,6 +211,14 @@
     (for [i (range 0 FOUND)] (format! (mut out) " {}" (if (< i (len words)) (get words i) "0")))
     (format (expansion-allocator) "[{}]" (finish! (mut out)))))
 
+;;; Whether a case gives a value it reads and does nothing else, `x` being what it does: what is read at a
+;;; place in the program is mostly of one kind there (engine/build.coil `read-as-was!`).
+(defn reads? [(c Node) (x Made)] (-> bool)
+  (and (match (.type x) (Type::Any [] true) (_ false)) (only-reads? (run/inner (tree/child c 1)))))
+(defn only-reads? [(n Node)] (-> bool)
+  (let [t (tree/tag n) (mut only) (or (= t "name") (or (= t "post") (or (= t "dot") (or (= t "at") (or (= t "number") (or (= t "sum") (or (= t "term") (or (= t "plus") (= t "minus")))))))))]
+    (when (!= t "dot") (for [part (tree/children n)] (when (not (only-reads? part)) (set! only false))))
+    only))
 ;;; Whether what a case does is to end the program with an error.
 (defn raises? [(c Node)] (-> bool) (tree/tag? (run/inner (tree/child c 1)) "raise"))
 
@@ -266,7 +270,10 @@
             (let [x (run/made! (mut s) (tree/child g 1)) code (run/declare! (mut s) (tree/name-of g) (.type x))]
               (if refused
                   (do (push-str! (mut out) " (build/leave! b missed)") (set! given-up true))
-                  (do (format! (mut out) " (let [{} {}]" code (.code x))
+                  ; What the case is to give is looked at first, which answers what is asked of it after.
+                  (do (if (and (tree/tag? g "known") (and (tree/tag? (run/inner body) "name") (and (= (tree/text (run/inner body)) (tree/name-of g)) (reads? c x))))
+                          (format! (mut out) " (let [{} (build/read-as-was! b {} missed)]" code (.code x))
+                          (format! (mut out) " (let [{} {}]" code (.code x)))
                       (run/remember! (mut s) x code)
                       (when (tree/tag? g "per")
                         (set! keys (+ keys 1))
@@ -293,13 +300,14 @@
         (cond (or given-up (raises? c)) "NOTHING"
               (types/same? (.type x) (Type::Float)) "build/FLOAT"
               (types/same? (.type x) (Type::Truth)) "build/TRUTH"
+              (and (not refused) (reads? c x)) "READ"
               :else "build/VALUE"))
       (cond
         given-up (push-str! (mut out) " (build/word-of b heap/ABSENT)")
         ; An error is the runtime's to say.
         (raises? c) (push-str! (mut out) " (do (build/leave! b missed) (build/word-of b heap/ABSENT))")
         (not refused)
-          (let [gives (if (types/same? (.type x) (Type::Nothing)) (format a "(do {} (build/word-of b heap/ABSENT))" (.code x)) (.code x))]
+          (let [gives (if (or (run/never? (.type x)) (types/same? (.type x) (Type::Nothing))) (format a "(do {} (build/word-of b heap/ABSENT))" (.code x)) (if (reads? c x) (format a "(build/read-as-was! b {} missed)" (.code x)) (.code x)))]
             ; What it makes is held till it is done (engine/heap.coil).
             (let [whole (if allocates (format a "(let [mark- (build/mark! b)] (build/release! b {} mark-))" gives) gives)]
               ; Where some of it is left to the runtime, and that is come to often here, the runtime does it all.
@@ -348,12 +356,37 @@
                 (format! (mut text) "(mut v-{}) (if (< {} (len w)) (get w {}) fill) " (.name p) i i)))
             (let [x (run/made! (mut s) (.body f))]
               (when (not (or refused (run/never? (.type x))))
-                (let [gives (if (types/same? (.type x) (Type::Nothing)) (format a "(do {} (build/word-of b heap/ABSENT))" (.code x)) (run/fit s (.body f) x (Type::Any)))]
+                (let [gives (if (types/same? (.type x) (Type::Nothing)) (format a "(do {} (build/word-of b heap/ABSENT))" (.code x))
+                                 ; A number stays known as one.
+                                 (if (types/same? (.type x) (Type::Float)) (.code x) (run/fit s (.body f) x (Type::Any))))]
                   (format! (mut text) "] {}))\n" (if allocates (format a "(let [mark- (build/mark! b)] (build/release! b {} mark-))" gives) gives))
                   (push-str! (mut (.text to)) (finish! (mut text)))
                   (format! (mut which) "\n    (= code (program/native (fnptr-of native-{}))) (if (and (< (len w) {}) (= (.kind fill) build/NONE)) (do (build/leave! b missed) (build/word-of b heap/ABSENT)) (build-native-{} b w fill missed))" k (len (.params f)) k))))))
         (set! k (+ k 1))))
     (format! (mut (.text to)) "(defn build-native [(b (ptr build/Builder)) (code-x build/X) (w (slice build/X)) (fill build/X) (missed u32)] (-> build/X)\n  (let [code (if (.fixed code-x) (.word code-x) 0)]\n  (cond{}\n    :else (do (build/leave! b missed) (build/word-of b heap/ABSENT)))))\n" (finish! (mut which)))))
+
+;;; What is of type `t`, one of a word, as that word.
+(defn as-word [(t Type) (code String)] (-> String) (if (types/reference? t) (format (expansion-allocator) "(p/cast i64 {})" code) code))
+;;; The pure functions whose answers compiled code keeps (model `keeps?`), by number: each puts what it is
+;;; given and gives where that is kept.
+(defn pures! [(to (mut Out)) (m (ptr Model))] (-> void)
+  (let [a (expansion-allocator) (mut which) (StringBuilder::new a) (mut k) 0]
+    (for [f (.functions (load m))]
+      (when (model/keeps? f)
+        (let [n (len (.params f))]
+          (format! (mut (.text to)) "(defn pure-{} :cc (cc/NativeCc::C) [(at (ptr i64))" k)
+          (for [i (range 0 n)] (format! (mut (.text to)) " (a{} i64)" i))
+          (format! (mut (.text to)) "] (-> i64) (let [r {}]" (as-word (.gives f)
+            (let [(mut call) (StringBuilder::new a)]
+              (format! (mut call) "({}" (run/coil-name (.name f)))
+              (for [i (range 0 n)] (if (types/reference? (.type (get (.params f) i))) (format! (mut call) " (p/cast (ptr heap/Object) a{})" i) (format! (mut call) " a{}" i)))
+              (push-str! (mut call) ")")
+              (finish! (mut call)))))
+          (for [i (range 0 n)] (format! (mut (.text to)) " (store! (p/index at {}) a{})" i i))
+          (format! (mut (.text to)) " (store! (p/index at {}) r) r))\n" n)
+          (format! (mut which) " (= i {}) (p/cast (ptr i8) (fnptr-of pure-{}))" k k)
+          (set! k (+ k 1)))))
+    (format! (mut (.text to)) "(const PURES {})\n(defn pure-of :cc (cc/NativeCc::C) [(i i64)] (-> (ptr i8)) (cond{} :else (panic \"there is no such pure function\")))\n" k (finish! (mut which)))))
 
 ;;; The body alone, given the operands, whose guards have held: what they found is found again.
 (defn body-function! [(to (mut Out)) (m (ptr Model)) (o Operation) (k i64)] (-> void)
@@ -377,7 +410,7 @@
 ;;; site that is of it, with its operands, and what it gives. Where a key is none of the site's, or no
 ;;; case so far fits, to `missed`.
 (const BUILD-OPERATION "(defn build-operation [(b (ptr build/Builder)) (operation i64) (x (slice build/X)) (site (ptr i64)) (missed u32)] (-> build/X)
-  (let [done (build/meeting-as! b (kind-of-cases operation (site/last-taken site (get CASES operation))))]
+  (let [done (build/meeting-as! b (kind-of-cases operation (site/last-taken site (get CASES operation)) (!= (.gave b) 0)))]
     (for [k (range 0 (site/last-taken site (get CASES operation)))]
       (let [otherwise (build/cold! b)]
         (if (keyed? operation k)
@@ -464,6 +497,7 @@
     (format! (mut (.text to)) "(defn proof [(operation i64) (k i64) (j i64)] (-> i64) (cond{} :else build/UNKNOWN))\n" (finish! (mut (.proofs to))))
     (truth! (mut to) m)
     (natives-built! (mut to) m)
+    (pures! (mut to) m)
     (format! (mut (.text to)) "(const CALLED {})\n(defn called [(i i64)] (-> (ptr i8))\n  (cond" (len (.called to)))
     (for [i (range 0 (len (.called to)))] (format! (mut (.text to)) " (= i {}) (p/cast (ptr i8) (fnptr-of {}))" i (get (.called to) i)))
     (push-str! (mut (.text to)) " :else (panic \"compiled code calls no function {} of the runtime\" i)))\n")
@@ -492,10 +526,12 @@
 ;;; What the first `n` cases of the operation give, all of them, wherever they give anything: a number
 ;;; (build/FLOAT), a truth, or else any value.
 (const NOTHING -1)
-(defn kind-of-cases [(operation i64) (n i64)] (-> i64)
+;;; `numbers`: whether what cases read is a number, where they give that (READ).
+(const READ -4)
+(defn kind-of-cases [(operation i64) (n i64) (numbers bool)] (-> i64)
   (let [(mut all) NOTHING]
     (for [k (range 0 n)]
-      (let [g (gives-kind operation k)]
+      (let [given (gives-kind operation k) g (if (= given READ) (if numbers build/FLOAT build/VALUE) given)]
         (cond (= g NOTHING) (do)
               (= all NOTHING) (set! all g)
               (!= all g) (set! all build/VALUE)
@@ -503,7 +539,7 @@
     (if (= all NOTHING) build/VALUE all)))
 ;;; Whether better code of the operation, as the site has it, gives a number wherever it gives anything.
 (defn number-of :cc (cc/NativeCc::C) [(operation i64) (site (ptr i64))] (-> bool)
-  (= (kind-of-cases operation (site/last-taken site (get CASES operation))) build/FLOAT))
+  (= (kind-of-cases operation (site/last-taken site (get CASES operation)) (site/only-numbers? site)) build/FLOAT))
 ;;; What all the cases better code has of the operation find out of operand `j`, of those that go on.
 (defn proves-of :cc (cc/NativeCc::C) [(operation i64) (site (ptr i64)) (j i64)] (-> i64)
   (let [(mut all) NOTHING]
@@ -517,6 +553,7 @@
 (defn language [] (-> language/Language)
   (language/Language :operate (fnptr-of operate) :build-operation (fnptr-of build-operation-of) :build-truth (fnptr-of build-truth)
     :operations OPERATIONS :operands (fnptr-of operands-of) :fixed (fnptr-of fixed-of) :calls CALLED :called (fnptr-of called-of) :counts (fnptr-of counts-of) :release (fnptr-of release)
+    :pures PURES :pure (fnptr-of pure-of)
     :number (fnptr-of number-of) :proves (fnptr-of proves-of) :whole (fnptr-of whole-of) :rest (fnptr-of rest-of) :truth (fnptr-of truth-of)
     :yes YES :no NO))
 ")

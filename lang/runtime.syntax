@@ -43,7 +43,9 @@ Type    = @nothing('none') | @maybe(Plain '?') | Plain;
 Plain   = @many('[' Type ']') | @type(NameText) Space;
 
 # ---- functions of the runtime ------------------------------------------------------
-Pure   = @pure('pure' Signature Body);
+# What a `pure` one gives depends only on what it is given, for good. One that is `settled` too gives the
+# same from when something relies on what it gave: a name that is not found may be there later.
+Pure   = @pure(@settled('settled')? 'pure' Signature Body);
 Fn     = @fn('fn' Signature Body);
 Signature = Name '(' @params(Params?) ')' @gives((':' Type)?);
 Params = Param (',' Param)*;

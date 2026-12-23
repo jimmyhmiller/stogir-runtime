@@ -50,9 +50,15 @@
               :inlinable (fnptr-of none-inlinable))))
 ;;; What compiled code makes objects with (engine/build.coil `Made`).
 (defn made-of [(m (ptr code/Maker)) (l Language)] (-> build/Made)
-  (build/Made :make (code/name! m "made-for-code" (p/cast u64 (p/cast (ptr i8) (fnptr-of heap/made-for-code))))
+  (build/Made :pures (pures-of m l)
+              :make (code/name! m "made-for-code" (p/cast u64 (p/cast (ptr i8) (fnptr-of heap/made-for-code))))
               :buffer (code/name! m "buffer-for-code" (p/cast u64 (p/cast (ptr i8) (fnptr-of heap/buffer-for-code))))
               :release (door! m "release" (p/cast u64 (p/cast (ptr i8) (.release l))) 1)))
+;;; The pure functions it calls where it has no answer of theirs yet, which never collect either.
+(defn pures-of [(m (ptr code/Maker)) (l Language)] (-> (ptr u32))
+  (let [(mut all) (ArrayList::new [u32] (malloc-allocator)) pure (.pure l)]
+    (for [i (range 0 (.pures l))] (push! (mut all) (code/name! m (format (malloc-allocator) "pure-{}" i) (p/cast u64 (pure i)))))
+    (data (slice all))))
 (defn zeroed-words [(n i64)] (-> (ptr i8))
   (let [at (p/cast (ptr i64) (heap/memory! (* 8 n)))] (for [i (range 0 n)] (store! (p/index at i) 0)) (p/cast (ptr i8) at)))
 ;;; What compiled code is to know of the program: see `Compiler`. `overflow`, `enter` and `resume`
@@ -168,6 +174,7 @@
     (for [j (range 0 (len (.args i)))]
       (push! (mut x) (if (fixed? k (.a i) j) (build/word-of b (get (.args i) j)) (use-x k (get (.args i) j)))))
     (set! (.plain b) (site/plain? (.site i)))
+    (set! (.gave b) (if (site/only-numbers? (.site i)) (p/cast i64 (site/gave-at (.site i))) 0))
     (let [build-operation (.build-operation l) r (build-operation b (.a i) (data (slice x)) (len x) (.site i) missed)]
       (build/give! b done r)
       (build/at! b missed)
@@ -341,7 +348,7 @@
         maps (code/mapping! (.maker c) f level)
         (mut sites) (ArrayList::new [i64] heap)
         (mut chains) (ArrayList::new [(ArrayList i64)] heap)
-        (mut builder) (build/Builder :plain false :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps
+        (mut builder) (build/Builder :plain false :gave 0 :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps
                                      :now -1 :sites (p/cast (ptr (ArrayList i64)) (mut sites)) :gives (build/no-gives) :calls 0 :made (.made c)
                                      :inline (fnptr-of inline) :context (p/cast (ptr i8) 0) :chain (build/no-chain)
                                      :chains (p/cast (ptr (ArrayList (ArrayList i64))) (mut chains)))

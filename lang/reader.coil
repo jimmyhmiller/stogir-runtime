@@ -78,7 +78,7 @@
 (defn kepts! [(out (mut StringBuilder)) (m (ptr model/Model))] (-> void)
   (let [a (expansion-allocator)]
     (for [k (.kept (load m))]
-      (let [f (model/Function :name (format a "make-{}" (.name k)) :runs false :pure false :native false :given false :params (list [model/Param]) :gives (.type k) :body (.body k) :at (.body k))]
+      (let [f (model/Function :name (format a "make-{}" (.name k)) :runs false :pure false :settled false :native false :given false :params (list [model/Param]) :gives (.type k) :body (.body k) :at (.body k))]
         (when (run/runs? m (.body k)) (tree/fail (.body k) "what is kept is made without running the program"))
         (push-str! (mut out) (run/function-text m f))
         (format! (mut out) "(def the-kept-{} (var-static i64 0))\n(defn kept-{} [] (-> (ptr heap/Object))\n  (let [at (field the-kept-{} cell)]\n    (when (= (load at) 0) (let [o (fn-make-{})] (store! at (p/cast i64 o)) (heap/keep! o)))\n    (p/cast (ptr heap/Object) (load at))))\n"

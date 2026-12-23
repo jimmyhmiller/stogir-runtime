@@ -27,6 +27,10 @@
    ; Where a case of compiled code that made objects is done and it is time to collect: given what it
    ; gives, which it gives; called through a door.
    (release (fnptr (cc/NativeCc::C) [u64 i64] i64))
+   ; The pure functions whose answers it keeps, by number: each given where they are kept (engine/site.coil
+   ; `kept!`), where it puts what it is given and gives, and then what it is given.
+   (pures i64)
+   (pure (fnptr (cc/NativeCc::C) [i64] (ptr i8)))
    ; The functions of the runtime compiled code calls, by number.
    (calls i64)
    (called (fnptr (cc/NativeCc::C) [i64] (ptr i8)))

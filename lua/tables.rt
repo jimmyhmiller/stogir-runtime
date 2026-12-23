@@ -21,7 +21,7 @@ fn same_key(a: Value, b: Value): Truth {
 }
 # Which field of a table of this shape the key `k` is, or -1: as `place`, for a text that is made as the
 # program runs, which may say a name and not be it.
-fn field_of(s: Shape, k: Value): Int {
+pure field_of(s: Shape, k: Value): Int {
   if not (k is String) { return 0 - 1; }
   let at = s
   while at.count > 0 {
@@ -43,7 +43,7 @@ fn place_of(o: Others, k: Value): Int {
   0
 }
 # Where `k` is among the others, or -1. Where it is found, it is for good.
-pure found_in(o: Others?, k: Value): Int {
+settled pure found_in(o: Others?, k: Value): Int {
   if o is none { return 0 - 1; }
   let at = place_of(o, k)
   if o.keys[at] is none { 0 - 1 } else { at }

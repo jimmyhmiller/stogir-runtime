@@ -2,13 +2,13 @@
 # object. It has room for a power of two, and is never more than three quarters full.
 object Table { var count: Int, var names: [Name?], var values: [Value] }
 
-pure place_of(t: Table, name: Name): Int {
+settled pure place_of(t: Table, name: Name): Int {
   let mask = t.names.room - 1
   let at = name.hash & mask
   while t.names[at] is Name and t.names[at] != name { at = (at + 1) & mask }
   at
 }
-pure find(t: Table, name: Name): Value? {
+settled pure find(t: Table, name: Name): Value? {
   if t.count == 0 { return none; }
   let at = place_of(t, name)
   if t.names[at] == name { t.values[at] } else { none }

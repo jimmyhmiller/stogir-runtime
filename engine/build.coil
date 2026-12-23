@@ -15,6 +15,7 @@
 (import "native.cir-ops" :as cop)
 (import "native.cir-maps" :as cir-maps)
 (import "stogir-runtime.engine.heap" :as heap)
+(import "stogir-runtime.engine.site" :as site)
 
 ;;; `runtime` has the symbol of each function of the runtime that compiled code calls, by its number;
 ;;; `yes` and `no` are the values a truth is. Where there are `maps`, each call of the runtime is a
@@ -47,15 +48,19 @@
                     (chain (ArrayList i64)) (chains (ptr (ArrayList (ArrayList i64))))
                     ; Whether the operation that is built is to be done by the runtime where it is not all built here:
                     ; as what is left to the runtime was come to too often there (engine/site.coil `missed!`).
-                    (plain bool)])
+                    (plain bool)
+                    ; Where only numbers were read by the operation that is built, the address of the word that says so
+                    ; (engine/site.coil `gave-at`), or else 0.
+                    (gave i64)])
 (const NONE -1)
 (defn no-inline :cc (cc/NativeCc::C) [(b (ptr Builder)) (context (ptr i8)) (code i64) (args (ptr X)) (count i64)] (-> X) (x NONE (: 0 u32)))
 (defn no-chain [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
 (defn no-chains [] (-> (ptr (ArrayList (ArrayList i64)))) (p/cast (ptr (ArrayList (ArrayList i64))) 0))
 ;;; The functions of the heap that compiled code calls with no frame, which never collect, and the
 ;;; door through which a case that made objects lets the collector run where it is time (`release!`).
-(defstruct Made [(make u32) (buffer u32) (release u32)])
-(defn no-made [] (-> Made) (Made :make (: 0 u32) :buffer (: 0 u32) :release (: 0 u32)))
+;;; `pures`: the functions whose answers compiled code keeps (`remembered!`), by number.
+(defstruct Made [(make u32) (buffer u32) (release u32) (pures (ptr u32))])
+(defn no-made [] (-> Made) (Made :make (: 0 u32) :buffer (: 0 u32) :release (: 0 u32) :pures (p/cast (ptr u32) 0)))
 (defstruct Give [(to u32) (count i64) (x X) (as i64)])
 (defn no-gives [] (-> (ArrayList Give)) (ArrayList::new [Give] (malloc-allocator)))
 (defn no-sites [] (-> (ptr (ArrayList i64))) (p/cast (ptr (ArrayList i64)) 0))
@@ -75,7 +80,7 @@
 (defn const! [(b (ptr Builder)) (n i64)] (-> u32) (cir/iconst! (.f b) n))
 
 ;;; ---- written down ----------------------------------------------------------------------------
-(defn int [(b (ptr Builder)) (n i64)] (-> X) (x INT (const! b n)))
+(defn int [(b (ptr Builder)) (n i64)] (-> X) (known b n))
 ;;; A word that is no value, known as the code is made.
 (defn known [(b (ptr Builder)) (n i64)] (-> X) (fixed INT (const! b n) n))
 (defn truth [(b (ptr Builder)) (t bool)] (-> X) (fixed TRUTH (const! b (if t 1 0)) (if t 1 0)))
@@ -104,7 +109,12 @@
 (defn right [(b (ptr Builder)) (a X) (c X)] (-> X) (x INT (op b cop/OP-ASHR (.v a) (.v c))))
 
 (defn ordered [(b (ptr Builder)) (whole i64) (real i64) (a X) (c X)] (-> X)
-  (if (= (.kind a) FLOAT) (x TRUTH (cir/op2! (.f b) cop/OP-FCMP cop/T-I64 (.v a) (.v c) real 0)) (compare b whole (.v a) (.v c))))
+  (cond (= (.kind a) FLOAT) (x TRUTH (cir/op2! (.f b) cop/OP-FCMP cop/T-I64 (.v a) (.v c) real 0))
+        (and (and (= (.kind a) INT) (.fixed a)) (and (= (.kind c) INT) (.fixed c)))
+          (let [n (.word a) m (.word c)]
+            (truth b (cond (= whole cir/P-SLT) (< n m) (= whole cir/P-SGT) (> n m) (= whole cir/P-SLE) (<= n m) (= whole cir/P-SGE) (>= n m)
+                           (= whole cir/P-EQ) (= n m) :else (panic "whole numbers are not compared so"))))
+        :else (compare b whole (.v a) (.v c))))
 (defn less? [(b (ptr Builder)) (a X) (c X)] (-> X) (ordered b cir/P-SLT cir/F-OLT a c))
 (defn greater? [(b (ptr Builder)) (a X) (c X)] (-> X) (ordered b cir/P-SGT cir/F-OGT a c))
 (defn at-most? [(b (ptr Builder)) (a X) (c X)] (-> X) (ordered b cir/P-SLE cir/F-OLE a c))
@@ -266,6 +276,21 @@
     :else (let [on (block! b)]
     (cir/condbr! (.f b) (.v c) on otherwise)
     (at! b on))))
+;;; What a case has read, which goes on as a number where there never was anything else here (`gave`).
+;;; Where it is none after all, that is said there, and it is as with a case the code was not made for
+;;; (`missed`): so nothing may be changed yet. Every word that is no number is a NaN to the machine, so it
+;;; is only told from a number that is one where the machine says NaN.
+(defn read-as-was! [(b (ptr Builder)) (a X) (missed u32)] (-> X)
+  (if (or (= (.gave b) 0) (or (!= (.kind a) VALUE) (or (.fixed a) (of-kind? a)))) a
+      (let [f (.f b) n (as-number b a) on (block! b) nan (cold! b) other (cold! b)]
+        (cir/condbr! f (cir/op2! f cop/OP-FCMP cop/T-I64 (.v n) (.v n) cir/F-ORD 0) on nan)
+        (at! b nan)
+        (cir/condbr! f (.v (number? b a)) on other)
+        (at! b other)
+        (cir/store-mem! f (const! b (.gave b)) (const! b (| site/NUMBERS site/OTHERS)) 0 8)
+        (cir/br! f missed)
+        (at! b on)
+        n)))
 ;;; `a` as the word it is as a value.
 (defn as-value [(b (ptr Builder)) (a X) (yes i64) (no i64)] (-> X)
   (cond (= (.kind a) VALUE) a
@@ -366,6 +391,26 @@
       (free! (mut flags))
       (free! (mut types))
       v)))
+;;; What pure function `number` gives for these, of kind `kind`: what it gave last here, where it was given
+;;; the same then, or else what it gives now, which is kept. `what`: what each word is to the collector.
+;;; `object`: which of what it is given is always compared, as it says too whether there is an answer yet.
+;;; What is known as the code is made is the same each time.
+(defn remembered! [(b (ptr Builder)) (number i64) (args (slice X)) (what i64) (object i64) (kind i64)] (-> X)
+  (let [n (len args) f (.f b) at (site/kept! n what object) cell (const! b (p/cast i64 at)) done (meeting-as! b kind) other (cold! b)
+        (mut same) (truth b true) (mut words) (ArrayList::new [u32] (malloc-allocator))]
+    (push! (mut words) cell)
+    (for [i (range 0 n)]
+      (let [a (get args i) w (if (or (= (.kind a) INT) (= (.kind a) REFERENCE)) (.v a) (bits-of b a))]
+        (push! (mut words) w)
+        (when (or (= i object) (not (.fixed a)))
+          (set! same (all? b same (compare b cir/P-EQ (cir/load-mem! f cop/T-I64 cell (* 8 i) 8 false) w))))))
+    (need! b same other)
+    (give! b done (x kind (cir/load-mem! f cop/T-I64 cell (* 8 n) 8 false)))
+    (at! b other)
+    (give! b done (x kind (plain! b (p/load (p/index (.pures (.made b)) number)) (slice words))))
+    (free! (mut words))
+    (at! b done)
+    (met b done)))
 ;;; A new object of kind `kind`, held till the case is done (`release!`).
 (defn new! [(b (ptr Builder)) (kind i64)] (-> X) (x REFERENCE (plain! b (.make (.made b)) [(const! b kind)])))
 ;;; A new buffer of `room` words, each `fill`, put in `place` (two words: where, and its room).

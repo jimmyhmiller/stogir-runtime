@@ -671,6 +671,7 @@
     (when (< f 0) (tree/fail name (format a "there is no function {}" (tree/text name))))
     (let [to (get (.functions m) f) (mut own) (scope (.m s) (.gives to))]
       (when (!= (len given) (len (.params to))) (tree/fail args (format a "{} takes {}, and is given {}" (.name to) (len (.params to)) (len given))))
+      (if (and (loops? (.body to)) (model/keeps? to)) (remembered! (mut s) to given)
       (if (or (and (.given to) (not (given-built? (.name to)))) (>= (.depth s) DEEPEST))
           (do (done-only s name "a call") (made "(build/word-of b heap/ABSENT)" (.gives to)))
         (if (.given to)
@@ -706,7 +707,24 @@
                               (ends? x gives) code
                               :else (format a "(build/give! b {} {})" at code)))
                       (format! (mut out) " (build/at! b {}) {})" at (if (types/same? gives (nothing)) (format a "(build/met-nothing b {})" at) (met-as at gives)))))
-                (made (finish! (mut out)) gives)))))))))
+                (made (finish! (mut out)) gives))))))))))
+;;; A pure function that goes round, whose last answer is kept where it is called (engine/build.coil).
+(defn remembered! [(s (mut Scope)) (to model/Function) (given (ArrayList Node))] (-> Made)
+  (let [a (expansion-allocator) (mut out) (StringBuilder::new a) (mut what) 0 (mut object) -1]
+    (for [i (range 0 (len given))]
+      (let [type (.type (get (.params to) i))]
+        (when (and (< object 0) (types/reference? type)) (set! object i))
+        (set! what (| what (<< (what-of type) (* 2 i))))
+        (format! (mut out) " {}" (wanted! (mut s) (get given i) type))))
+    (set! what (| what (<< (what-of (.gives to)) (* 2 (len given)))))
+    (made (format a "(build/remembered! b {} [{}] {} {} build/{})" (model/kept-number (load (.m s)) (.name to)) (finish! (mut out)) what object (types/built (.gives to))) (.gives to))))
+(defn loops? [(n Node)] (-> bool)
+  (or (or (tree/tag? n "for") (tree/tag? n "while")) (let [(mut is) false] (for [c (tree/children n)] (when (loops? c) (set! is true))) is)))
+;;; What a remembered word of type `t` is to the collector (engine/site.coil): an object's
+;;; address (REFERENCE), a value (VALUE), or neither.
+(defn what-of [(t Type)] (-> i64)
+  (if (types/reference? t) 1
+      (match t (Type::Any [] 2) (Type::Constant [_] 2) (Type::Maybe [_] 2) (_ 0))))
 ;;; Whether a function that gives `gives`, and has a return, ends in one: it says nothing at its end,
 ;;; where nothing is no answer of its own.
 (defn ends? [(x Made) (gives Type)] (-> bool)
@@ -868,11 +886,15 @@
                 (made (format a "(if {} {} {})" c (fit s n x type) (fit s n y type)) type)))))))
 
 (defn block! [(outer (mut Scope)) (n Node)] (-> Made)
-  (let [a (expansion-allocator) (mut s) (copy outer) (mut out) (StringBuilder::new a) steps (tree/children n) (mut open) 0 (mut last) (made "" (nothing))]
+  (let [a (expansion-allocator) (mut s) (copy outer) (mut out) (StringBuilder::new a) steps (tree/children n) (mut open) 0 (mut last) (made "" (nothing)) (mut returned) false (mut left) false]
     (push-str! (mut out) "(do")
     (for [i (range 0 (len steps))]
-      (let [step (get steps i) t (tree/tag step)]
+      (let [step (get steps i) t (tree/tag step) may (and returned (may-leave? s)) outer-refused (.refused s) (mut refused) false before (finish! (mut out)) was-open open]
+        (set! out (StringBuilder::new a))
+        (push-str! (mut out) before)
+        (when may (set! (.refused s) (p/cast (ptr bool) (mut refused))))
         (cond
+          left (do)
           (= t "let")
             ; A name for a constant may be put any value into later.
             (let [first (made! (mut s) (tree/child step 1))
@@ -900,7 +922,18 @@
           (= t "set") (format! (mut out) " {}" (set-step! (mut s) step))
           :else
             (let [x (made! (mut s) step)]
-              (if (= i (- (len steps) 1)) (set! last x) (format! (mut out) " {}" (.code x)))))))
+              (if (= i (- (len steps) 1)) (set! last x) (format! (mut out) " {}" (.code x)))))
+        (set! (.refused s) outer-refused)
+        ; Some ways are done with by here (they returned): on the others, where this step cannot be built,
+        ; the runtime does it all.
+        (when refused
+          (store! (.wrote s) false)
+          (set! left true)
+          (set! open was-open)
+          (set! out (StringBuilder::new a))
+          (push-str! (mut out) before)
+          (set! last (made (leaves! s) (Type::Never))))
+        (when (and (built? s) (returns? step)) (set! returned true))))
     (when (!= (.code last) "") (format! (mut out) " {}" (.code last)))
     (for [_ (range 0 open)] (push-str! (mut out) ")"))
     (push-str! (mut out) ")")

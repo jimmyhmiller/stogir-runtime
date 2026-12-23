@@ -11,8 +11,9 @@
 ;;; goes on to the next case there. A case may have more keys than one, each got from what is found
 ;;; before it: those after the first are among the found words. Of keys with which the case does not
 ;;; fit, that word is minus how many there were by then, and only the words till then are there. A full site remembers nothing more. After the entries, a word of
-;;; which cases were done there, a bit each, so that better code is made of those alone, and one of
-;;; how often better code left the place to the runtime.
+;;; which cases were done there, a bit each, so that better code is made of those alone, one of
+;;; how often better code left the place to the runtime, and one of what those cases gave that give what
+;;; they read (cases.coil `reads?`): NUMBERS, OTHERS, or both.
 (module stogir-runtime.engine.site)
 (import "coil.primitive" :as p)
 (import "stogir-runtime.engine.heap" :as heap)
@@ -36,10 +37,11 @@
     (.all s)))
 
 (defn site! [] (-> (ptr i64))
-  (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 3 (* ENTRIES WIDTH)))))]
+  (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 4 (* ENTRIES WIDTH)))))]
     (store! at 0)
     (store! (taken-at at) 0)
     (store! (p/index (taken-at at) 1) 0)
+    (store! (p/index (taken-at at) 2) 0)
     (all)
     (let [s (field the-sites cell)] (push! (field s all) at))
     at))
@@ -54,6 +56,15 @@
 (const OFTEN 24)
 (defn missed! [(site (ptr i64))] (-> void) (when (not (none? site)) (let [at (p/index (taken-at site) 1)] (store! at (+ (load at) 1)))))
 (defn plain? [(site (ptr i64))] (-> bool) (and (not (none? site)) (>= (load (p/index (taken-at site) 1)) OFTEN)))
+;;; What was read here was a number, or was not. Better code takes one for granted where there was nothing
+;;; else (`only-numbers?`), and says so here where it then meets something else.
+(const NUMBERS 1)
+(const OTHERS 2)
+(defn gave-at [(site (ptr i64))] (-> (ptr i64)) (p/index (taken-at site) 2))
+(defn gave! [(site (ptr i64)) (v i64)] (-> i64)
+  (when (not (none? site)) (let [at (gave-at site)] (store! at (| (load at) (if (heap/number? v) NUMBERS OTHERS)))))
+  v)
+(defn only-numbers? [(site (ptr i64))] (-> bool) (and (not (none? site)) (= (load (gave-at site)) NUMBERS)))
 ;;; Case `case` was done here. Of more than there are bits for, all are as done.
 (defn taken! [(site (ptr i64)) (case i64)] (-> void)
   (when (not (none? site))
@@ -83,6 +94,33 @@
       (for [w (range 0 (+ 1 FOUND))]
         (let [kind (& (>> what (* 2 w)) 3) word (load (p/index e (if (= w 0) 1 (+ 3 w))))]
           (when (!= kind PLAIN) (f kind word)))))))
+
+;;; ---- kept answers -----------------------------------------------------------------------------------
+;;; What a pure function gave last at a place in compiled code: words, those it was given and then what
+;;; it gave. Before them are how many it was given, what each word is to the collector (as in an
+;;; entry), and which of them is an object: that one is EMPTY, as no object's address is, till there is
+;;; an answer. It stays as long as the program, and holds what it has.
+(const EMPTY 1)
+(const BEFORE 3)
+(defstruct Kept [(started bool) (all (ArrayList (ptr i64)))])
+(def the-kept (var-static Kept (zeroed Kept)))
+(defn kept! [(given i64) (what i64) (object i64)] (-> (ptr i64))
+  (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ BEFORE given 1)))) words (p/index at BEFORE) k (field the-kept cell)]
+    (store! at given)
+    (store! (p/index at 1) what)
+    (store! (p/index at 2) object)
+    (for [i (range 0 (+ given 1))] (store! (p/index words i) EMPTY))
+    (when (not (.started k)) (set! (.all k) (ArrayList::new [(ptr i64)] (malloc-allocator))) (set! (.started k) true))
+    (push! (field k all) at)
+    words))
+(defn each-kept [(f (fnptr (cc/NativeCc::C) [i64 i64] void))] (-> void)
+  (let [k (field the-kept cell)]
+    (when (.started k)
+      (for [at (.all k)]
+        (let [given (load at) what (load (p/index at 1)) words (p/index at BEFORE)]
+          (when (!= (load (p/index words (load (p/index at 2)))) EMPTY)
+            (for [i (range 0 (+ given 1))]
+              (let [kind (& (>> what (* 2 i)) 3)] (when (!= kind PLAIN) (f kind (load (p/index words i))))))))))))
 
 (defn same-words? [(e (ptr i64)) (words (slice i64))] (-> bool)
   (let [(mut same) true] (for [i (range 0 FOUND)] (when (!= (load (p/index e (+ 4 i))) (get words i)) (set! same false))) same))
