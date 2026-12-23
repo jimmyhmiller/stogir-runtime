@@ -1,0 +1,22 @@
+// Truths in hot code: equality of texts, done by the runtime, and of anything else, kept as truths,
+// tested, printed and stored.
+fun same(a, b) { return a == b; }
+var texts = 0; var nils = 0; var kept = nil; var nots = 0;
+for (var i = 0; i < 1000; i = i + 1) {
+  var t = "a" + "b";
+  if (t == "ab") texts = texts + 1;
+  if (same(t, "ba")) texts = texts + 100;
+  var n = nil;
+  if (i > 500) n = i;
+  if (n != nil) nils = nils + 1;
+  kept = n == nil;
+  if (!(i == 3)) nots = nots + 1;
+}
+print texts; // expect: 1000
+print nils; // expect: 499
+print kept; // expect: false
+print nots; // expect: 999
+print same(1, 1); // expect: true
+print same("x", "y"); // expect: false
+print same(nil, false); // expect: false
+print !same(true, true); // expect: false

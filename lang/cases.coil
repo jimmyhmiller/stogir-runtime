@@ -19,9 +19,9 @@
 
 ;;; Which bodies are functions of the runtime: their names, by the number compiled code calls them by.
 ;;; `counts`: how many words each function compiled code calls is given, besides where it is called from.
-;;; `numbers`: the cases that, built, give a number wherever they give anything.
-(defstruct Out [(text StringBuilder) (called (ArrayList String)) (counts (ArrayList i64)) (numbers StringBuilder)])
-(defn out [] (-> Out) (Out :text (StringBuilder::new (expansion-allocator)) :called (list [String]) :counts (list [i64]) :numbers (StringBuilder::new (expansion-allocator))))
+;;; `kinds`: of the cases that, built, give a number or a truth wherever they give anything, which.
+(defstruct Out [(text StringBuilder) (called (ArrayList String)) (counts (ArrayList i64)) (kinds StringBuilder)])
+(defn out [] (-> Out) (Out :text (StringBuilder::new (expansion-allocator)) :called (list [String]) :counts (list [i64]) :kinds (StringBuilder::new (expansion-allocator))))
 
 (defn declared [(m (ptr Model)) (o Operation) (way String)] (-> Scope)
   (let [(mut s) (run/scope m (Type::Any))]
@@ -247,9 +247,13 @@
                   (do (push-str! (mut out) " (build/leave! b missed)") (set! given-up true))
                   (format! (mut out) " (build/need! b {} otherwise)" test))))))
     (let [(mut tried) (run/copy s) x (if given-up (run/made "" (Type::Nothing)) (run/made! (mut tried) body))]
-      ; Where it gives up, or the error is the runtime's, it gives nothing.
-      (when (or given-up (raises? c) (and (not refused) (types/same? (.type x) (Type::Float))))
-        (format! (mut (.numbers to)) " (and (= operation operation-{}) (= k {}))" (.name o) k))
+      ; Where it gives up, or the error is the runtime's, it gives nothing. Done by the runtime, what it
+      ; gives is still of its type (engine/build.coil `as-met`).
+      (format! (mut (.kinds to)) " (and (= operation operation-{}) (= k {})) {}" (.name o) k
+        (cond (or given-up (raises? c)) "NOTHING"
+              (types/same? (.type x) (Type::Float)) "build/FLOAT"
+              (types/same? (.type x) (Type::Truth)) "build/TRUTH"
+              :else "build/VALUE"))
       (cond
         given-up (push-str! (mut out) " (build/word-of b heap/ABSENT)")
         ; An error is the runtime's to say.
@@ -298,7 +302,7 @@
 ;;; site that is of it, with its operands, and what it gives. Where a key is none of the site's, or no
 ;;; case so far fits, to `missed`.
 (const BUILD-OPERATION "(defn build-operation [(b (ptr build/Builder)) (operation i64) (x (slice build/X)) (site (ptr i64)) (missed u32)] (-> build/X)
-  (let [done (build/meeting! b)]
+  (let [done (build/meeting-as! b (kind-of-cases operation (site/last-taken site (get CASES operation))))]
     (for [k (range 0 (site/last-taken site (get CASES operation)))]
       (let [otherwise (build/cold! b)]
         (if (keyed? operation k)
@@ -381,7 +385,7 @@
         (push-str! (mut (.text to)) ")")))
     (push-str! (mut (.text to)) "\n    :else (panic \"there is no operation {}\" operation)))\n")
     (push-str! (mut (.text to)) BUILD-OPERATION)
-    (format! (mut (.text to)) "(defn gives-number? [(operation i64) (k i64)] (-> bool) (or{} false))\n" (finish! (mut (.numbers to))))
+    (format! (mut (.text to)) "(defn gives-kind [(operation i64) (k i64)] (-> i64) (cond{} :else build/VALUE))\n" (finish! (mut (.kinds to))))
     (truth! (mut to) m)
     (format! (mut (.text to)) "(const CALLED {})\n(defn called [(i i64)] (-> (ptr i8))\n  (cond" (len (.called to)))
     (for [i (range 0 (len (.called to)))] (format! (mut (.text to)) " (= i {}) (p/cast (ptr i8) (fnptr-of {}))" i (get (.called to) i)))
@@ -408,11 +412,21 @@
   (collect/maybe! given)
   (frames/back!)
   given)
+;;; What the first `n` cases of the operation give, all of them, wherever they give anything: a number
+;;; (build/FLOAT), a truth, or else any value.
+(const NOTHING -1)
+(defn kind-of-cases [(operation i64) (n i64)] (-> i64)
+  (let [(mut all) NOTHING]
+    (for [k (range 0 n)]
+      (let [g (gives-kind operation k)]
+        (cond (= g NOTHING) (do)
+              (= all NOTHING) (set! all g)
+              (!= all g) (set! all build/VALUE)
+              :else (do))))
+    (if (= all NOTHING) build/VALUE all)))
 ;;; Whether better code of the operation, as the site has it, gives a number wherever it gives anything.
 (defn number-of :cc (cc/NativeCc::C) [(operation i64) (site (ptr i64))] (-> bool)
-  (let [n (site/last-taken site (get CASES operation)) (mut all) (> n 0)]
-    (for [k (range 0 n)] (when (not (gives-number? operation k)) (set! all false)))
-    all))
+  (= (kind-of-cases operation (site/last-taken site (get CASES operation))) build/FLOAT))
 (defn language [] (-> language/Language)
   (language/Language :operate (fnptr-of operate) :build-operation (fnptr-of build-operation-of) :build-truth (fnptr-of build-truth)
     :operations OPERATIONS :operands (fnptr-of operands-of) :fixed (fnptr-of fixed-of) :calls CALLED :called (fnptr-of called-of) :counts (fnptr-of counts-of) :release (fnptr-of release)

@@ -91,12 +91,13 @@
 ;;; value there.
 (defn def-x! [(k (ptr Compile)) (place i64) (x build/X)] (-> void)
   (def! k place (.v (build/as-value (.b k) x (.yes (.language (.c k))) (.no (.language (.c k))))))
-  (when (or (= (.kind x) build/FLOAT) (= (.kind x) build/TRUTH))
+  ; A word known as the code is made is as known after a call as before.
+  (when (or (.fixed x) (or (= (.kind x) build/FLOAT) (= (.kind x) build/TRUTH)))
     (set! (field k known) place x)
     (set! (field k knows) place true)
     (set! (field k since) place (.calls (.b k)))))
 (defn use-x [(k (ptr Compile)) (place i64)] (-> build/X)
-  (cond (and (get (.knows k) place) (= (get (.since k) place) (.calls (.b k)))) (get (.known k) place)
+  (cond (and (get (.knows k) place) (or (.fixed (get (.known k) place)) (= (get (.since k) place) (.calls (.b k))))) (get (.known k) place)
         (number? k (.pc k) place) (build/as-number (.b k) (build/x build/VALUE (use k place)))
         :else (build/x build/VALUE (use k place))))
 (defn forget! [(k (ptr Compile))] (-> void) (for [i (range 0 (len (.knows k)))] (set! (field k knows) i false)))
