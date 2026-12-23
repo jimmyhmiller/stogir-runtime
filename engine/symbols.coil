@@ -10,7 +10,11 @@
 (import "stogir-runtime.engine.text" :as text)
 
 ;;; The texts, and the value each is, in a table of a power of two places, at most half full.
-(defstruct Table [(texts (ArrayList Bytes)) (values (ArrayList i64)) (count i64)])
+;;; `added`: those since the last collection.
+(defstruct Added [(text Bytes) (value i64)])
+(defstruct Table [(texts (ArrayList Bytes)) (values (ArrayList i64)) (count i64) (added (ArrayList Added))])
+(defn seen-all! [] (-> void) (seen! (table)) (seen! (globals)))
+(defn seen! [(t (ptr Table))] (-> void) (when (> (len (.texts t)) 0) (set! (.len (.added t)) 0)))
 (def the-table (var-static Table (zeroed Table)))
 (defn table [] (-> (ptr Table)) (field the-table cell))
 
@@ -45,8 +49,8 @@
 (defn globals [] (-> (ptr Table)) (field the-globals cell))
 (defn named-in [(t (ptr Table)) (make (fnptr (cc/NativeCc::C) [Bytes] i64)) (s Bytes)] (-> i64)
   (let []
-    (when (= (len (.texts t)) 0) (grow! t))
+    (when (= (len (.texts t)) 0) (set! (.added t) (ArrayList::new [Added] (malloc-allocator))) (grow! t))
     (let [at (place t s)]
       (if (>= (.length (get (.texts t) at)) 0)
           (get (.values t) at)
-          (let [v (make s)] (put! t s v) v)))))
+          (let [v (make s)] (put! t s v) (push! (field t added) (Added :text s :value v)) v)))))

@@ -76,7 +76,8 @@
 (defstruct Place [(context (ptr i8)) (stack (ptr i8)) (own Own)])
 ;;; `value`: what it was sent or gave last. `inner`: where it waits, the fiber that gave: itself, or an
 ;;; attempt in it. `script`: it is the program itself, whose errors nothing catches.
-(defstruct Fiber [(state i64) (attempt bool) (script bool) (placed bool) (place Place) (sender (ptr Fiber)) (inner (ptr Fiber)) (value i64) (marked bool)])
+(defstruct Fiber [(state i64) (attempt bool) (script bool) (placed bool) (place Place) (sender (ptr Fiber)) (inner (ptr Fiber)) (value i64) (marked bool) (ran bool) (old bool)])
+;;; `ran`: it was made, or ran, since the last collection; `old`: it was there at that.
 ;;; `main`: what ran before any fiber did.
 (defstruct Fibers [(started bool) (main (ptr Fiber)) (now (ptr Fiber)) (all (ArrayList (ptr Fiber))) (places (ArrayList Place))
                    (begins (fnptr (cc/NativeCc::C) [i64] i64)) (script (fnptr (cc/NativeCc::C) [i64] i64))])
@@ -149,12 +150,15 @@
     (when (not (.started (fibers))) (panic "a language that says nothing of what a fiber does has none (fibers)"))
     (set! (.attempt f) attempt)
     (set! (.inner f) f)
+    (set! (.ran f) true)
     (push! (field (fibers) all) f)
     f))
 (defn switch! [(to (ptr Fiber))] (-> void)
   (let [s (fibers) from (.now s)]
     (set! (.own (field from place)) (own))
     (set! (.now s) to)
+    (set! (.ran (whole-of from)) true)
+    (set! (.ran (whole-of to)) true)
     (own! (.own (.place to)))
     (switch-registers! (.context (.place from)) (.context (.place to)))))
 ;;; Where each begins. What it runs in is let go by whoever goes on after it.
@@ -215,13 +219,18 @@
 (defn look! [(f (ptr Fiber))] (-> void) (own! (.own (.place f))))
 (defn put-away! [] (-> void) (let [now (.now (fibers))] (set! (.own (field now place)) (own))))
 (defn look-back! [] (-> void) (own! (.own (.place (.now (fibers))))))
-;;; Those no one has any more are let go; and the marks of the others.
-(defn sweep! [] (-> void)
-  (let [s (fibers) (mut kept) (ArrayList::new [(ptr Fiber)] (malloc-allocator))]
-    (for [f (.all s)]
-      (if (.marked f)
-          (do (set! (.marked f) false) (push! (mut kept) f))
-          (do (placed-back! f) (free (p/cast (ptr i8) f)))))
-    (set! (.marked (.main s)) false)
-    (free! (field s all))
-    (set! (.all s) kept)))
+;;; Those no one has any more are let go, where it was looked for all that are had (`major`); and the marks of
+;;; the others.
+(defn sweep! [(major bool)] (-> void)
+  (let [s (fibers)]
+    (when major
+      (let [(mut kept) (ArrayList::new [(ptr Fiber)] (malloc-allocator))]
+        (for [f (.all s)] (if (.marked f) (push! (mut kept) f) (do (placed-back! f) (free (p/cast (ptr i8) f)))))
+        (free! (field s all))
+        (set! (.all s) kept)))
+    (for [f (.all s)] (set! (.ran f) false) (set! (.old f) true))
+    (set! (.ran (whole-of (.now s))) true)
+    (unmark!)))
+(defn unmark! [] (-> void)
+  (let [s (fibers)]
+    (when (.started s) (for [f (.all s)] (set! (.marked f) false)) (set! (.marked (.main s)) false))))

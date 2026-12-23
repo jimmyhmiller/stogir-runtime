@@ -800,10 +800,10 @@
                       (if (types/same? (.type x) (nothing))
                           (if (= (.code x) "")
                               (do (format! (mut out) "g-{} {} " (.name f) (fit s value x (.type f)))
-                                  (format! (mut stores) " (build/store b {} g-{})" place (.name f)))
+                                  (format! (mut stores) " (build/first-store b {} g-{})" place (.name f)))
                               (do (done-only s g "nothing in a new object") (format! (mut out) "g-{} (build/word-of b 0) " (.name f))))
                           (do (format! (mut out) "g-{} {} " (.name f) (fit s value x (.type f)))
-                              (format! (mut stores) " (build/store b {} g-{})" place (.name f)))))))))
+                              (format! (mut stores) " (build/first-store b {} g-{})" place (.name f)))))))))
           (when (!= times 1) (tree/fail n (format a "{} is to be given once" (.name f))))))
       (format! (mut out) "{} (build/new! b {})] (do{} {}))" made-at k (finish! (mut stores)) made-at)
       (made (finish! (mut out)) (Type::Object k)))))
@@ -951,10 +951,22 @@
             (let [part (get parts i) p (if (tree/tag? part "at") (element! (mut s) x part) (place! (mut s) x target part))]
               (set! x (made (loaded s (.code p)) (.type p)))))
           (when (and (not (built? s)) (runs? (.m s) value)) (tree/fail value "this may run the program, which may change where it is to be put: give it a name first (let)"))
-          (let [p (cond (tree/tag? last "at") (element! (mut s) x last)
-                        (tree/tag? last "dot") (do (changes s x last) (place! (mut s) x target last))
-                        :else (tree/fail last "nothing can be put into what a call gives"))]
-            (let [x (wanted! (mut s) value (.type p))] (flag! (.wrote s)) (if (built? s) (does s "store" (both (.code p) x)) (format a "(store! {} {})" (.code p) x))))))))
+          ; Done at once, what it is put into has a name, as it is said to be written to after (heap `wrote!`).
+          (let [into (format a "into-{}" (.id n)) owner x]
+            (when (and (not (built? s)) (tree/tag? last "dot")) (set! x (made into (Type::Object (object-number (.type x))))))
+            (when (and (not (built? s)) (tree/tag? last "at")) (set! x (made into (.type x))))
+            (let [p (cond (tree/tag? last "at") (element! (mut s) x last)
+                          (tree/tag? last "dot") (do (changes s x last) (place! (mut s) x target last))
+                          :else (tree/fail last "nothing can be put into what a call gives"))
+                  y (wanted! (mut s) value (.type p))]
+              (flag! (.wrote s))
+              (if (built? s) (does s "store" (both (.code p) y))
+                  (format a "(let [{} {}] (store! {} {}){})" into
+                    (if (tree/tag? last "dot") (fit s target owner (Type::Object (object-number (.type owner)))) (.code owner)) (.code p) y
+                    (cond (= (types/collected (.type p)) "heap/PLAIN") ""
+                          (tree/tag? last "dot") (format a " (heap/wrote! {})" into)
+                          (types/same? (.type p) (Type::Int)) ""
+                          :else (format a " (heap/wrote-block! {} {})" into (types/collected (.type owner))))))))))))
 ;;; Only a field that says so changes.
 (defn changes [(s Scope) (of Made) (name Node)] (-> void)
   (let [m (load (.m s)) k (object-number (.type of))]

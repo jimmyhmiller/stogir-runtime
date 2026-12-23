@@ -124,7 +124,10 @@
     (let [x (field the-functions cell)] (push! (field x all) c))
     (p/cast i64 c)))
 ;;; Each function of the program, which stays as long as it does.
-(defstruct Functions [(started bool) (all (ArrayList (ptr Compiled)))])
+(defstruct Functions [(started bool) (all (ArrayList (ptr Compiled))) (seen i64)])
+;;; How many there were at the last collection.
+(defn seen [] (-> i64) (.seen (field the-functions cell)))
+(defn seen-all! [] (-> void) (let [f (field the-functions cell)] (set! (.seen f) (len (functions)))))
 (def the-functions (var-static Functions (zeroed Functions)))
 (defn functions [] (-> (ArrayList (ptr Compiled)))
   (let [f (field the-functions cell)]

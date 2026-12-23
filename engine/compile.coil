@@ -53,6 +53,7 @@
   (build/Made :pures (pures-of m l)
               :make (code/name! m "made-for-code" (p/cast u64 (p/cast (ptr i8) (fnptr-of heap/made-for-code))))
               :buffer (code/name! m "buffer-for-code" (p/cast u64 (p/cast (ptr i8) (fnptr-of heap/buffer-for-code))))
+              :wrote (code/name! m "wrote-for-code" (p/cast u64 (p/cast (ptr i8) (fnptr-of heap/wrote-for-code))))
               :release (door! m "release" (p/cast u64 (p/cast (ptr i8) (.release l))) 1)))
 ;;; The pure functions it calls where it has no answer of theirs yet, which never collect either.
 (defn pures-of [(m (ptr code/Maker)) (l Language)] (-> (ptr u32))

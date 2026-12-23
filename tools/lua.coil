@@ -3,7 +3,7 @@
 ;;; (engine/program.coil); or as bytecode alone, or compiled code alone. With --stress, it collects
 ;;; at every chance there is (engine/collect.coil); with --soon, it makes better code as soon as
 ;;; it can (engine/program.coil); with --heap, it says after how many times it
-;;; collected, how many objects it let go, and how many bytes are in use.
+;;; collected, and how many bytes are in use.
 (module stogir-runtime.tools.lua)
 (import "coil.alloc" :use [malloc-allocator])
 (import "coil.fs" :as fs)
@@ -28,6 +28,6 @@
     (match (fs/read-file (malloc-allocator) path)
       (Ok [bytes] (let [status (lua/run-program path (cast String bytes) way)]
                    (when report
-                     (let [h (heap/heap)] (eprintln "{} collections, {} objects let go, {} bytes in use, {} in chunks" (.collections h) (.freed h) (.used h) (heap/chunked))))
+                     (let [h (heap/heap)] (eprintln "{} collections, {} of them major, {} bytes in use, {} in pages" (.minors h) (.majors h) (.used h) (heap/chunked))))
                    status))
       (Err [_] (do (println "Could not open file \"{}\"." path) 74)))))

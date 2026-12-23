@@ -32,11 +32,13 @@
 ;;; read of the one while others are written.
 ;;; `fixed`: it is `word`, known as the code is made, so what is asked of it is answered then. `of`: of
 ;;; a value, the kind of object it is known to be, or UNKNOWN.
-(defstruct X [(kind i64) (v u32) (offset i64) (memory i64) (fixed bool) (word i64) (of i64)])
-(defn x [(kind i64) (v u32)] (-> X) (X :kind kind :v v :offset 0 :memory 0 :fixed false :word 0 :of UNKNOWN))
-(defn fixed [(kind i64) (v u32) (word i64)] (-> X) (X :kind kind :v v :offset 0 :memory 0 :fixed true :word word :of UNKNOWN))
+;;; `guard`, of a place: where, from the address `holder`, the word begins that says whether what it is in is
+;;; old (engine/heap.coil `wrote!`); and `what`, what that is.
+(defstruct X [(kind i64) (v u32) (offset i64) (memory i64) (fixed bool) (word i64) (of i64) (holder u32) (guard i64) (what i64)])
+(defn x [(kind i64) (v u32)] (-> X) (X :kind kind :v v :offset 0 :memory 0 :fixed false :word 0 :of UNKNOWN :holder (: 0 u32) :guard 0 :what 0))
+(defn fixed [(kind i64) (v u32) (word i64)] (-> X) (X :kind kind :v v :offset 0 :memory 0 :fixed true :word word :of UNKNOWN :holder (: 0 u32) :guard 0 :what 0))
 ;;; A value known to be an object of kind `of`.
-(defn object-x [(v u32) (of i64)] (-> X) (X :kind VALUE :v v :offset 0 :memory 0 :fixed false :word 0 :of of))
+(defn object-x [(v u32) (of i64)] (-> X) (X :kind VALUE :v v :offset 0 :memory 0 :fixed false :word 0 :of of :holder (: 0 u32) :guard 0 :what 0))
 ;;; What a guard finds out of a value (engine/language.coil `proves`): it is an object of a kind (the
 ;;; kind's number), or a number, or nothing is found out.
 (const UNKNOWN -1)
@@ -61,8 +63,8 @@
 ;;; The functions of the heap that compiled code calls with no frame, which never collect, and the
 ;;; door through which a case that made objects lets the collector run where it is time (`release!`).
 ;;; `pures`: the functions whose answers compiled code keeps (`remembered!`), by number.
-(defstruct Made [(make u32) (buffer u32) (release u32) (pures (ptr u32))])
-(defn no-made [] (-> Made) (Made :make (: 0 u32) :buffer (: 0 u32) :release (: 0 u32) :pures (p/cast (ptr u32) 0)))
+(defstruct Made [(make u32) (buffer u32) (release u32) (wrote u32) (pures (ptr u32))])
+(defn no-made [] (-> Made) (Made :make (: 0 u32) :buffer (: 0 u32) :release (: 0 u32) :wrote (: 0 u32) :pures (p/cast (ptr u32) 0)))
 (defstruct Give [(to u32) (count i64) (x X) (as i64)])
 (defn no-gives [] (-> (ArrayList Give)) (ArrayList::new [Give] (malloc-allocator)))
 (defn no-sites [] (-> (ptr (ArrayList i64))) (p/cast (ptr (ArrayList i64)) 0))
@@ -196,17 +198,19 @@
     (x TRUTH (cir/op3! (.f b) cop/OP-SELECT cop/T-I64 numbers by-number (.v (compare b cir/P-EQ (bits-of b a) (bits-of b c))) 0 0))))
 
 ;;; ---- memory ------------------------------------------------------------------------------------------
-;;; A compile tells fifteen memories apart, and 0 is any: fields share them, which is safe.
-(defn memory-of [(number i64)] (-> i64) (+ 1 (% number 15)))
+;;; A compile tells fifteen memories apart, and 0 is any: fields share fourteen of them, which is safe; and
+;;; the last is that of the guards, which only the runtime changes.
+(defn memory-of [(number i64)] (-> i64) (+ 1 (% number 14)))
+(const GUARDS 15)
 ;;; Field `number` of all there are, whose first word is the `at`th of the object.
 (defn word [(b (ptr Builder)) (o X) (at i64) (number i64) (kind i64)] (-> X)
-  (X :kind kind :v (.v o) :offset (+ heap/HEADER (* 8 at)) :memory (memory-of number) :fixed false :word 0 :of UNKNOWN))
+  (X :kind kind :v (.v o) :offset (+ heap/HEADER (* 8 at)) :memory (memory-of number) :fixed false :word 0 :of UNKNOWN :holder (.v o) :guard heap/GUARD :what heap/OBJECT-WROTE))
 ;;; The same of a field that does not change once its object is made: of an object known as the code
 ;;; is made, where the word is is known then too, and what is there is read then (`load`).
 (defn still [(b (ptr Builder)) (o X) (at i64) (number i64) (kind i64)] (-> X)
   (let [w (word b o at number kind)]
     (if (and (and (= (.kind o) REFERENCE) (.fixed o)) (and (!= (.word o) 0) (and (!= kind PAIR) (!= kind TRUTH))))
-        (X :kind kind :v (.v w) :offset (.offset w) :memory (.memory w) :fixed true :word (+ (.word o) (.offset w)) :of UNKNOWN)
+        (X :kind kind :v (.v w) :offset (.offset w) :memory (.memory w) :fixed true :word (+ (.word o) (.offset w)) :of UNKNOWN :holder (: 0 u32) :guard 0 :what 0)
         w)))
 (defn load-word [(b (ptr Builder)) (type i64) (from u32) (offset i64) (memory i64)] (-> u32)
   (let [v (cir/load-mem! (.f b) type from offset 8 false)] (cir/keeps! (.f b) v memory) v))
@@ -222,7 +226,20 @@
               :else (word-of b w)))
     :else
       (x (.kind place) (load-word b (if (= (.kind place) FLOAT) cop/T-F64 cop/T-I64) (.v place) (.offset place) (.memory place)))))
+;;; What a new object is given as it is made: no collector has seen it, so nothing is said of that.
+(defn first-store [(b (ptr Builder)) (place X) (a X)] (-> void) (put! b place a))
 (defn store [(b (ptr Builder)) (place X) (a X)] (-> void)
+  (put! b place a)
+  ; A number, a truth or a constant of the language is nothing a collector looks for.
+  (when (not (or (= (.kind a) FLOAT) (or (= (.kind a) TRUTH) (or (= (.kind a) INT) (and (.fixed a) (and (= (.kind a) VALUE) (not (fixed-object? a))))))))
+    (let [f (.f b) guard (cir/load-mem! f cop/T-I64 (.holder place) (.guard place) 1 false) old (cold! b) on (block! b)]
+      (cir/keeps! f guard GUARDS)
+      (cir/condbr! f (.v (compare b cir/P-NE guard (const! b 0))) old on)
+      (at! b old)
+      (plain! b (.wrote (.made b)) [(.holder place) (const! b (.what place))])
+      (cir/br! f on)
+      (at! b on))))
+(defn put! [(b (ptr Builder)) (place X) (a X)] (-> void)
   (when (= (.kind place) PAIR) (panic "compiled code does not put a buffer into a field yet"))
   (let [s (cir/store-mem! (.f b) (.v place) (if (= (.kind a) TRUTH) (bits-of b a) (.v a)) (.offset place) 8)] (cir/keeps! (.f b) s (.memory place))))
 (defn count [(b (ptr Builder)) (w (slice X))] (-> X) (int b (len w)))
@@ -231,8 +248,10 @@
 ;;; What is in a buffer is a memory besides that of the field the buffer is in.
 (defn slot [(b (ptr Builder)) (pair X) (i X)] (-> X)
   (let [at (load-word b cop/T-I64 (.v pair) (.offset pair) (.memory pair))]
-    (X :kind VALUE :v (op b cop/OP-ADD at (op b cop/OP-SHL (.v i) (const! b 3))) :offset 0 :memory (memory-of (+ (.memory pair) 7)) :fixed false :word 0 :of UNKNOWN)))
-(defn as-references [(b (ptr Builder)) (place X)] (-> X) (X :kind REFERENCE :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0 :of UNKNOWN))
+    (X :kind VALUE :v (op b cop/OP-ADD at (op b cop/OP-SHL (.v i) (const! b 3))) :offset 0 :memory (memory-of (+ (.memory pair) 7)) :fixed false :word 0 :of UNKNOWN
+       :holder at :guard heap/BLOCK-GUARD :what heap/VALUES)))
+(defn as-references [(b (ptr Builder)) (place X)] (-> X) (X :kind REFERENCE :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0 :of UNKNOWN
+  :holder (.holder place) :guard (.guard place) :what heap/REFERENCES))
 
 ;;; Whether a test is known, as the code is made, to hold always, or never.
 (defn always? [(t X)] (-> bool) (and (.fixed t) (!= (.word t) 0)))

@@ -1,17 +1,21 @@
 ;;; What every language's objects are in memory. An object is a header and then words, two for a
 ;;; buffer or for bytes, so that where a field is follows from the fields before it: compiled
 ;;; code, the runtime and the collector all go by the same description of a kind, which the
-;;; language's own module has (`Kind`). Nothing moves.
+;;; language's own module has (`Kind`). Nothing moves, so compiled code may have an object's address in it.
 ;;;
-;;; Objects, and the bytes and buffers they hold (blocks), are let go when nothing has them: a
-;;; collector (engine/collect.coil) marks what can be reached, and the rest is swept. A block is
-;;; held by its address, so bytes and buffers are whole blocks and may be had by several objects.
+;;; Objects, and the bytes and buffers they hold (blocks), are let go when nothing has them. The
+;;; collector (engine/collect.coil) is generational: most collections (minor) look only for what was made since
+;;; the last one. What a collection reaches is old from then on, and keeps its mark. An old object
+;;; that is written to is remembered (`wrote!`), as it may hold a new one, and is looked into again.
+;;; Now and then a collection forgets all marks and looks at everything (major).
 ;;;
-;;; Both are cells of the heap's own memory: chunks, each cells one after another, every cell a
-;;; word that says its size and what it is, and then what is in it. Where cells are let go, those
-;;; next to each other become one free cell, and free cells are kept by size for what is made
-;;; next. Bytes that are no cell (what the description itself has written) are no block of the
-;;; heap's, and only blocks are let go.
+;;; Memory is one range of addresses, in pages of LINES lines. A line with something in it that was reached is
+;;; marked. What is made goes one after another into the lines that are not, so that nothing is ever swept: a
+;;; minor collection costs what it reaches. What is larger than most of a page has pages of its own.
+;;;
+;;; Before each object and each block is no more than its one word (`Object`). A block is held by the address after
+;;; its word, so bytes and buffers are whole blocks and may be had by several objects. Bytes that are
+;;; not in the heap (what the description itself has written) are no block of its, and are left alone.
 (module stogir-runtime.engine.heap)
 (import "coil.alloc" :use [malloc-allocator])
 (import "coil.arraylist" :use [ArrayList])
@@ -19,11 +23,17 @@
 (import "coil.cc" :as cc)
 (import "coil.math" :use [min max])
 (import "coil.var" :use [var-static])
+(import "coil.os" :as os)
 
 (extern malloc :cc (cc/NativeCc::C) [i64] (-> (ptr i8)))
 (extern free :cc (cc/NativeCc::C) [(ptr i8)] (-> void))
 
-(defstruct Object [(kind i32) (marked bool)])
+(extern mmap :cc (cc/NativeCc::C) [(ptr i8) i64 i32 i32 i32 i64] (-> (ptr i8)))
+(extern memset :cc (cc/NativeCc::C) [(ptr i8) i32 i64] (-> (ptr i8)))
+
+;;; `kind`: of an object, its kind; of a block, how many words it has. `guard` is 1 of what is old
+;;; and was not written to since the last collection. `mark`: which marking reached it last, or 0.
+(defstruct Object [(kind i32) (guard u8) (mark u8) (rest i16)])
 (defstruct Buffer [(at (ptr i64)) (room i64)])
 (defstruct Bytes [(at (ptr u8)) (length i64)])
 ;;; Values that are where they were given: the rest of an operation's operands.
@@ -94,50 +104,79 @@
 (const FIBER 8)          ; one of the engine's fibers (engine/fiber.coil), or 0
 (defstruct Kind [(name String) (words i64) (what (ptr i64))])
 
-;;; `used`: the bytes of all objects and blocks; at more than `limit`, or always where `stress` is set, it is
-;;; time to collect. `held`: objects the runtime has in its hands, which are reached whatever else does;
-;;; and `made`, of `count` with room for `room`, those compiled code made (`made-for-code`).
-;;; `chunks`, by address; `small`, the first free cell of each size up to SMALL words, each the next
-;;; in its first word; `large`, those of more.
+;;; `used`: the bytes of what was reached last, and of the lines given out since; at more than `limit`, or
+;;; always where `stress` is set, it is time to collect. `held`: objects the runtime has in its hands,
+;;; which are reached whatever else does; and `made`, of `count` with room for `room`, those compiled
+;;; code made (`made-for-code`). `wrote`: old objects and blocks written to since the last collection.
+;;;
+;;; Pages: `start` is where the first begins, `count-of` how many were ever used, `states` what each is, and
+;;; `lines` a byte for each line, whether it is marked. What is made goes from `at` to `end`, in lines of page `page`; and
+;;; what is larger than a line and does not fit there, from `wide-at` to `wide-end`, in a page that was free.
+;;; `open`: pages with lines to give out; `taken`, those some were given out of since the last collection;
+;;; `large`, the first pages of what was made with pages of its own since then.
 (defstruct Heap
   [(kinds (ptr Kind)) (used i64) (limit i64) (stress bool)
    (grey (ArrayList (ptr Object))) (held (ArrayList (ptr Object)))
    (made (ptr i64)) (count i64) (room i64)
-   (holds (ArrayList Hold)) (fibers (ArrayList i64))
-   (chunks (ArrayList Chunk)) (small (ArrayList i64)) (large i64) (collections i64) (freed i64)])
+   (holds (ArrayList Hold)) (fibers (ArrayList i64)) (wrote (ArrayList i64))
+   (start i64) (pages i64) (states (ptr i32)) (lines (ptr u8))
+   (at i64) (end i64) (page i64) (wide-at i64) (wide-end i64) (free i64)
+   (open (ArrayList i64)) (taken (ArrayList i64)) (large (ArrayList i64))
+   (mark u8) (reached i64) (major bool) (due bool) (checking bool) (major-at i64) (minors i64) (majors i64)])
 ;;; What a function of the runtime has a name for while it runs functions of the program: `word`, or
 ;;; `count` of them, is what a word of an object is (`what`), or OPERANDS, values where they were given.
 (defstruct Hold [(what i64) (word i64) (count i64)])
 (const OPERANDS 9)
-;;; Memory cells are made in: from `start` to `top` they are, and on to `end` is room for more. One
-;;; made for a cell too large for the others is that cell alone.
-(defstruct Chunk [(start i64) (top i64) (end i64) (alone bool)])
-(const CHUNK 1048576)
-(const SMALL 32)
-;;; What the word before a cell says besides its size, which is whole words.
-(const MARKED 1)
-(const FREE 2)
-(const AN-OBJECT 4)
-(const FLAGS 7)
-(const FIRST-LIMIT 1048576)
+;;; What the heap may be at most, which takes no memory till it is used.
+(const SPAN 68719476736)
+(const PAGE 32768)
+(const LINE 128)
+(const LINES 256)
+(const PAGES 2097152)
+;;; More than this has pages of its own.
+(const LARGE 16384)
+;;; A page is kept to give lines out of where it has so many.
+(const WORTH 8)
+;;; What a page is: never used or free, one of lines, the first of those something large has (and then how many
+;;; that is, less FIRST), or one of the others.
+(const FREE 0)
+(const LINED 1)
+(const INNER 2)
+(const FIRST 3)
+;;; So much is made between collections; and a major one is due when what is reached has doubled, and is at least so much.
+(const YOUNG 4194304)
+(const LEAST 16777216)
+;;; Where every chance is taken to collect, each so many-th is a major one.
+(const OFTEN 16)
 (def the-heap (var-static Heap (zeroed Heap)))
 (defn heap [] (-> (ptr Heap)) (field the-heap cell))
 
+(defn reserved! [(size i64)] (-> i64)
+  ; PROT_READ and PROT_WRITE; MAP_PRIVATE, MAP_ANONYMOUS and MAP_NORESERVE.
+  (let [at (mmap (p/cast (ptr i8) 0) size (: 3 i32) (cast i32 (os/os-pick 0x4022 0x1042 0)) (: -1 i32) 0)]
+    (when (= (p/cast i64 at) -1) (panic "there are no addresses left for the heap"))
+    (p/cast i64 at)))
 (defn start! [(kinds (ptr Kind))] (-> void)
   (let [h (heap) a (malloc-allocator)]
     (set! (.kinds h) kinds)
     ; Where it is to collect at every chance, it is always time.
-    (set! (.limit h) (if (.stress h) -1 FIRST-LIMIT))
+    (set! (.limit h) (if (.stress h) -1 YOUNG))
+    (set! (.major-at h) LEAST)
     (set! (.grey h) (ArrayList::new [(ptr Object)] a))
     (set! (.held h) (ArrayList::new [(ptr Object)] a))
     (set! (.holds h) (ArrayList::new [Hold] a))
     (set! (.fibers h) (ArrayList::new [i64] a))
-    (set! (.chunks h) (ArrayList::new [Chunk] a))
-    (set! (.small h) (ArrayList::new [i64] a))
-    (for [_ (range 0 (+ SMALL 1))] (push! (field h small) 0))
-    (set! (.large h) 0)))
-;;; Collect at every chance there is: for finding what a collector would miss.
-(defn stress! [] (-> void) (set! (.stress (heap)) true) (set! (.limit (heap)) -1))
+    (set! (.wrote h) (ArrayList::new [i64] a))
+    (set! (.open h) (ArrayList::new [i64] a))
+    (set! (.taken h) (ArrayList::new [i64] a))
+    (set! (.large h) (ArrayList::new [i64] a))
+    (set! (.start h) (reserved! SPAN))
+    (set! (.states h) (p/cast (ptr i32) (reserved! (* 4 PAGES))))
+    (set! (.lines h) (p/cast (ptr u8) (reserved! (* LINES PAGES))))
+    (set! (.mark h) (: 1 u8))))
+;;; Collect at every chance there is, and look whether a minor collection missed anything: for finding
+;;; what a collector would miss.
+(defn stress! [] (-> void) (set! (.stress (heap)) true) (set! (.checking (heap)) true) (set! (.limit (heap)) -1))
 
 ;;; Memory that stays as long as the program does.
 (defn memory! [(size i64)] (-> (ptr i8))
@@ -145,13 +184,89 @@
     (when (= (p/cast i64 at) 0) (panic "there is no memory left"))
     at))
 ;;; Memory that is let go when no object has it any more.
-(defn block! [(size i64)] (-> (ptr i8)) (cell! size 0))
+(defn block! [(size i64)] (-> (ptr i8))
+  (let [words (/ (+ (max size 0) 7) 8) o (cell! (+ HEADER (* 8 words)))]
+    (when (> words 0x7fffffff) (panic "a buffer or a text of {} bytes is more than there may be" size))
+    (set! (.kind o) (cast i32 words))
+    (p/index (p/cast (ptr i8) o) HEADER)))
 (defn make! [(kind i64)] (-> (ptr Object))
-  (let [h (heap) size (+ HEADER (* 8 (.words (load (p/index (.kinds h) kind)))))
-        o (p/cast (ptr Object) (cell! size AN-OBJECT))]
+  (let [o (cell! (+ HEADER (* 8 (.words (load (p/index (.kinds (heap)) kind))))))]
     (set! (.kind o) (cast i32 kind))
-    (set! (.marked o) false)
     o))
+
+;;; ---- where things are made --------------------------------------------------------------------------
+;;; `n` bytes, whole words, for an object or a block that is new: nobody has written to it or marked it.
+(defn cell! :inline (Always) [(n i64)] (-> (ptr Object))
+  (let [h (heap) at (.at h) o (p/cast (ptr Object) (if (<= (+ at n) (.end h)) (do (set! (.at h) (+ at n)) at) (elsewhere! n)))]
+    (store! (p/cast (ptr i64) o) 0)
+    o))
+;;; Where there is no room for it in the lines things are made in now.
+(defn elsewhere! :inline (Never) [(n i64)] (-> i64)
+  (cond (> n LARGE) (large! n)
+        ; What is larger than a line is not to use up small gaps: it goes into pages that were free.
+        (and (> n LINE) (> (- (.end (heap)) (.at (heap))) LINE)) (wide! n)
+        :else (do (while (> n (- (.end (heap)) (.at (heap)))) (gap! n)) (let [h (heap) at (.at h)] (set! (.at h) (+ at n)) at))))
+(defn wide! [(n i64)] (-> i64)
+  (let [h (heap)]
+    (when (> n (- (.wide-end h) (.wide-at h)))
+      (let [page (fresh! 1)]
+        (state! page LINED)
+        (push! (field h taken) page)
+        (set! (.wide-at h) (address page))
+        (set! (.wide-end h) (+ (address page) PAGE))
+        (given-out! (.wide-at h) (.wide-end h))))
+    (let [at (.wide-at h)] (set! (.wide-at h) (+ at n)) at)))
+;;; The next lines that are not marked: in the same page, or in one that has some, or in one that was
+;;; free. `n` is wanted, which a page that was free has room for.
+(defn gap! [(n i64)] (-> void)
+  (let [h (heap) (mut line) (if (= (.end h) 0) LINES (/ (- (.end h) (address (.page h))) LINE)) (mut found) false]
+    (while (not found)
+      (while (and (< line LINES) (marked? (.page h) line)) (set! line (+ line 1)))
+      (if (< line LINES)
+          (let [first line]
+            (while (and (< line LINES) (not (marked? (.page h) line))) (set! line (+ line 1)))
+            (set! (.at h) (+ (address (.page h)) (* first LINE)))
+            (set! (.end h) (+ (address (.page h)) (* line LINE)))
+            (given-out! (.at h) (.end h))
+            (set! found true))
+          (do
+            (set! (.page h) (if (and (<= n LINE) (> (len (.open h)) 0))
+                                (let [page (get (.open h) (- (len (.open h)) 1))] (pop! (field h open)) page)
+                                (let [page (fresh! 1)] (state! page LINED) page)))
+            (push! (field h taken) (.page h))
+            (set! line 0))))))
+;;; What is given out is used, as far as is known till the next collection. Where a collector that misses
+;;; something is looked for, it is made of what no value and no address is.
+(defn given-out! [(from i64) (to i64)] (-> void)
+  (let [h (heap)]
+    (set! (.used h) (+ (.used h) (- to from)))
+    (when (.checking h) (memset (p/cast (ptr i8) from) (: 0x5b i32) (- to from)) (do))))
+(defn large! [(n i64)] (-> i64)
+  (let [h (heap) count (/ (+ n (- PAGE 1)) PAGE) page (fresh! count)]
+    (state! page (+ FIRST count))
+    (for [i (range 1 count)] (state! (+ page i) INNER))
+    (push! (field h large) page)
+    (given-out! (address page) (+ (address page) (* count PAGE)))
+    (address page)))
+
+(defn address [(page i64)] (-> i64) (+ (.start (heap)) (* page PAGE)))
+(defn state [(page i64)] (-> i64) (cast i64 (load (p/index (.states (heap)) page))))
+(defn state! [(page i64) (state i64)] (-> void) (store! (p/index (.states (heap)) page) (cast i32 state)))
+(defn marked? [(page i64) (line i64)] (-> bool) (!= (load (p/index (.lines (heap)) (+ (* page LINES) line))) (: 0 u8)))
+;;; The first of `count` pages one after another that are free. `free`: there is none before that one.
+(defn fresh! [(count i64)] (-> i64)
+  (let [h (heap) (mut page) (.free h) (mut run) 0 (mut skipped) false]
+    (while (< run count)
+      (when (>= (+ page run) PAGES) (panic "there is no memory left"))
+      (cond (= (state (+ page run)) FREE) (set! run (+ run 1))
+            :else (do (when (> run 0) (set! skipped true)) (set! page (+ page run 1)) (set! run 0))))
+    (when (not skipped) (set! (.free h) (+ page count)))
+    (set! (.pages h) (max (.pages h) (+ page count)))
+    page))
+(defn free-page! [(page i64)] (-> void)
+  (let [h (heap)] (state! page FREE) (set! (.free h) (min (.free h) page))))
+;;; How many bytes the pages have that are not free.
+(defn chunked [] (-> i64) (let [(mut n) 0] (for [i (range 0 (.pages (heap)))] (when (!= (state i) FREE) (set! n (+ n PAGE)))) n))
 
 ;;; ---- made by compiled code ---------------------------------------------------------------------------
 ;;; What compiled code makes is held from when it is made till the case of an operation that made it
@@ -195,85 +310,21 @@
 (defn mark-had! [(what i64) (word i64) (count i64)] (-> void)
   (cond (= what REFERENCE) (mark-object! (p/cast (ptr Object) word))
         (= what VALUE) (mark-value! word)
-        (= what REFERENCES)
-          (do (mark-block! word) (for [j (range 0 count)] (mark-object! (p/cast (ptr Object) (load (p/index (at word) j))))))
-        (or (= what VALUES) (= what OPERANDS))
-          (do (when (= what VALUES) (mark-block! word)) (for [j (range 0 count)] (mark-value! (load (p/index (at word) j)))))
-        (or (= what TEXT) (= what PLAINS)) (mark-block! word)
+        (or (= what REFERENCES) (= what VALUES)) (when (mark-block! word) (look-in! what word count))
+        (= what OPERANDS) (look-in! VALUES word count)
+        (or (= what TEXT) (= what PLAINS)) (do (mark-block! word) (do))
         ; What a fiber has is looked at once the collector comes to it (engine/collect.coil).
         (= what FIBER) (when (!= word 0) (push! (field (heap) fibers) word))
         (or (= what PLAIN) (= what REST)) (do)
         :else (panic "a word of an object is of no kind the collector knows: {}" what)))
+;;; What is in `count` words from `word`: values, or objects.
+(defn look-in! [(what i64) (word i64) (count i64)] (-> void)
+  (if (= what VALUES)
+      (for [j (range 0 count)] (mark-value! (load (p/index (at word) j))))
+      (for [j (range 0 count)] (mark-object! (p/cast (ptr Object) (load (p/index (at word) j)))))))
 (defn mark-holds! [] (-> void) (for [x (.holds (heap))] (mark-had! (.what x) (.word x) (.count x))))
 
-;;; ---- cells -------------------------------------------------------------------------------------------
 (defn at [(a i64)] (-> (ptr i64)) (p/cast (ptr i64) a))
-(defn size-at [(cell i64)] (-> i64) (& (load (at cell)) (^ FLAGS -1)))
-;;; A cell of at least `size` bytes, what `flags` says, counted as used till it is let go.
-(defn cell! [(size i64) (flags i64)] (-> (ptr i8))
-  (let [h (heap) n (* 8 (max 1 (/ (+ size 7) 8))) words (/ n 8)
-        (mut c) (if (<= words SMALL) (get (.small h) words) 0)]
-    (if (!= c 0)
-        (set! (field h small) words (load (at (+ c 8))))
-        (set! c (if (> n (/ CHUNK 4)) (alone! n) (let [b (bumped! n)] (if (!= b 0) b (fitted! n))))))
-    (store! (at c) (| (size-at c) flags))
-    (set! (.used h) (+ (.used h) (size-at c)))
-    (p/cast (ptr i8) (+ c 8))))
-;;; From the room at the end of the last chunk, or else a free cell large enough, or else a new chunk.
-(defn bumped! [(n i64)] (-> i64)
-  (let [h (heap) k (- (len (.chunks h)) 1) (mut c) 0]
-    (when (>= k 0)
-      (let [ch (get (.chunks h) k)]
-        (when (and (not (.alone ch)) (<= (+ (.top ch) 8 n) (.end ch)))
-          (set! c (.top ch))
-          (store! (at c) n)
-          (set! (field h chunks) k (Chunk :start (.start ch) :top (+ (.top ch) 8 n) :end (.end ch) :alone false)))))
-    c))
-(defn fitted! [(n i64)] (-> i64)
-  (let [h (heap) (mut before) 0 (mut c) (.large h) (mut found) 0]
-    (while (and (!= c 0) (= found 0))
-      (if (>= (size-at c) n)
-          (do (set! found c)
-              (if (= before 0) (set! (.large h) (load (at (+ c 8)))) (store! (at (+ before 8)) (load (at (+ c 8))))))
-          (do (set! before c) (set! c (load (at (+ c 8)))))))
-    (if (!= found 0)
-        (do (let [m (size-at found)]
-              ; What it has more than is wanted is a free cell of its own.
-              (when (>= (- m n) 16)
-                (store! (at found) n)
-                (free-cell! (+ found 8 n) (- m n 8))))
-            found)
-        (do (chunk! CHUNK false) (bumped! n)))))
-(defn alone! [(n i64)] (-> i64)
-  (chunk! (+ n 8) true)
-  ; It is the first (`chunk!`).
-  (let [h (heap) ch (get (.chunks h) 0)]
-    (store! (at (.start ch)) n)
-    (.start ch)))
-;;; A new chunk of `size` bytes. The one cells are made at the end of is the last.
-(defn chunk! [(size i64) (alone bool)] (-> void)
-  (let [h (heap) start (p/cast i64 (memory! size))
-        ch (Chunk :start start :top (if alone (+ start size) start) :end (+ start size) :alone alone)
-        (mut all) (ArrayList::new [Chunk] (malloc-allocator))]
-    (if alone
-        (do (push! (mut all) ch) (for [x (.chunks h)] (push! (mut all) x)))
-        (do (for [x (.chunks h)] (push! (mut all) x)) (push! (mut all) ch)))
-    (free! (field h chunks))
-    (set! (.chunks h) all)))
-;;; The cell at `cell`, of `size` bytes, is free, and kept for what is made next.
-(defn free-cell! [(cell i64) (size i64)] (-> void)
-  (let [h (heap) words (/ size 8)]
-    (store! (at cell) (| size FREE))
-    (if (<= words SMALL)
-        (do (store! (at (+ cell 8)) (get (.small h) words)) (set! (field h small) words cell))
-        (do (store! (at (+ cell 8)) (.large h)) (set! (.large h) cell)))))
-;;; How many bytes the chunks have.
-(defn chunked [] (-> i64) (let [(mut n) 0] (for [ch (.chunks (heap))] (set! n (+ n (- (.end ch) (.start ch))))) n))
-;;; The cell a block of the heap's begins after, or 0 where `a` is in none of its chunks.
-(defn cell-of [(a i64)] (-> i64)
-  (let [h (heap) (mut c) 0]
-    (for [ch (.chunks h)] (when (and (> a (.start ch)) (< a (.top ch))) (set! c (- a 8))))
-    c))
 
 (defn buffer! [(room i64) (fill i64)] (-> Buffer)
   (let [at (p/cast (ptr i64) (block! (* 8 room)))]
@@ -285,18 +336,73 @@
     (for [i (range 0 (min room (.room b)))] (store! (p/index (.at new) i) (load (p/index (.at b) i))))
     new))
 
-;;; It is time to collect at the next chance.
-(defn due! [] (-> void) (set! (.limit (heap)) -1))
+;;; ---- written to ------------------------------------------------------------------------------------
+;;; An object, or a block of what `what` says, was given something new: where it is old, it is looked into at the
+;;; next collection. Whatever puts an object or a value into what may be old says so.
+(defn wrote! :inline (Always) [(o (ptr Object))] (-> void) (when (!= (.guard o) (: 0 u8)) (remember! o OBJECT-WROTE)))
+(defn wrote-block! :inline (Always) [(b Buffer) (what i64)] (-> void)
+  (when (> (.room b) 0) (let [o (block-of (p/cast i64 (.at b)))] (when (!= (.guard o) (: 0 u8)) (remember! o what)))))
+(const OBJECT-WROTE 0)
+(defn remember! :inline (Never) [(o (ptr Object)) (what i64)] (-> void)
+  (set! (.guard o) (: 0 u8))
+  ; An address is of whole words, so what it is of goes in the bits below that.
+  (push! (field (heap) wrote) (| (p/cast i64 o) what)))
+;;; Said by compiled code, which has the address of an object, or of what is in a block.
+(defn wrote-for-code :cc (cc/NativeCc::C) [(a i64) (what i64)] (-> i64)
+  (remember! (if (= what OBJECT-WROTE) (p/cast (ptr Object) a) (block-of a)) what) 0)
+(defn block-of [(a i64)] (-> (ptr Object)) (p/cast (ptr Object) (- a HEADER)))
+;;; Where the guard is, from an object's address and from a block's.
+(const GUARD 4)
+(const BLOCK-GUARD -4)
+
+;;; It is time to collect at the next chance, and to look at everything.
+(defn due! [] (-> void) (set! (.limit (heap)) -1) (set! (.due (heap)) true))
 
 ;;; ---- collecting ----------------------------------------------------------------------------------
 (defn time? [] (-> bool) (let [h (heap)] (and (!= (p/cast i64 (.kinds h)) 0) (> (.used h) (.limit h)))))
+;;; Begins a collection: whether it is a major one, which forgets the marks there are, or one that
+;;; looks into what is old only where that was written to.
+(defn begin! [] (-> bool)
+  (let [h (heap) major (or (.due h) (or (> (.reached h) (.major-at h)) (and (.stress h) (= (% (.minors h) OFTEN) (- OFTEN 1)))))]
+    ; The minor one before it is its caller's to make.
+    (when (not (and major (.checking h))) (begin-as! major))
+    major))
+(defn begin-as! [(major bool)] (-> void)
+  (let [h (heap)]
+    (set! (.major h) major)
+    (set! (.due h) false)
+    (if major
+        (do (set! (.mark h) (if (= (.mark h) (: 1 u8)) (: 2 u8) (: 1 u8)))
+            (set! (.reached h) 0)
+            (memset (p/cast (ptr i8) (.lines h)) (: 0 i32) (* LINES (.pages h)))
+            (do))
+        (for [x (.wrote h)]
+          (let [what (& x 7) o (p/cast (ptr Object) (- x what))]
+            (set! (.guard o) (: 1 u8))
+            (if (= what OBJECT-WROTE) (push! (field h grey) o) (look-in! what (+ (p/cast i64 o) HEADER) (cast i64 (.kind o)))))))
+    (set! (.len (.wrote h)) 0)))
+;;; Whether it is new to this collection. What a minor one missed, the major one after it finds not marked
+;;; at all, where that is looked for (`checking`).
+(defn mark! :inline (Always) [(o (ptr Object)) (n i64)] (-> bool)
+  (let [h (heap)]
+    (if (= (.mark o) (.mark h)) false
+        (do (when (and (.checking h) (and (.major h) (= (.mark o) (: 0 u8)))) (panic "a minor collection missed what is still had: something was put into an old object, and nothing said so (wrote!)"))
+            (set! (.mark o) (.mark h))
+            (set! (.guard o) (: 1 u8))
+            (set! (.reached h) (+ (.reached h) n))
+            (let [from (- (p/cast i64 o) (.start h)) first (/ from LINE) last (/ (+ from (- n 1)) LINE)]
+              ; Something large has its pages whole, whose lines say nothing.
+              (when (<= n LARGE) (for [i (range first (+ last 1))] (store! (p/index (.lines h) i) (: 1 u8)))))
+            true))))
+(defn words-in [(o (ptr Object))] (-> i64) (.words (load (p/index (.kinds (heap)) (cast i64 (.kind o))))))
 (defn mark-object! [(o (ptr Object))] (-> void)
-  (when (and (not (none? o)) (not (.marked o)))
-    (set! (.marked o) true)
-    (push! (field (heap) grey) o)))
+  (when (and (not (none? o)) (mark! o (+ HEADER (* 8 (words-in o))))) (push! (field (heap) grey) o)))
 (defn mark-value! [(v i64)] (-> void) (when (and (object? v) (!= v ABSENT)) (mark-object! (object v))))
-(defn mark-block! [(a i64)] (-> void)
-  (let [c (cell-of a)] (when (!= c 0) (store! (at c) (| (load (at c)) MARKED)))))
+;;; Whether it is new to this collection; what is not in the heap never is.
+(defn mark-block! [(a i64)] (-> bool)
+  (let [from (- a (.start (heap)))]
+    (if (or (< from 0) (>= from SPAN)) false
+        (let [o (block-of a)] (mark! o (+ HEADER (* 8 (cast i64 (.kind o)))))))))
 ;;; What every object reached has, as its kind says, till there is nothing more.
 (defn trace! [] (-> void)
   (let [h (heap)]
@@ -307,37 +413,42 @@
           (let [what (load (p/index (.what k) i)) at (word [i64] o i)]
             ; A buffer's room is its second word.
             (mark-had! what (load at) (if (or (= what REFERENCES) (= what VALUES)) (load (p/index at 1)) 1))))))))
-;;; What was not reached is let go, and the rest is not marked any more. The free cells are found
-;;; again from the chunks, those next to each other made one, and a chunk of one cell that is let
-;;; go is given back.
-(defn sweep! [] (-> void)
-  (let [h (heap) (mut n) 0 (mut chunks) (ArrayList::new [Chunk] (malloc-allocator))]
-    (set! (.large h) 0)
-    (for [i (range 0 (+ SMALL 1))] (set! (field h small) i 0))
-    (for [i (range 0 (len (.chunks h)))]
-      (let [ch (get (.chunks h) i) last (= i (- (len (.chunks h)) 1)) (mut c) (.start ch) (mut run) 0 (mut top) (.top ch)]
-        (while (< c (.top ch))
-          (let [w (load (at c)) size (size-at c) object (!= (& w AN-OBJECT) 0)
-                o (p/cast (ptr Object) (+ c 8))
-                live (and (= (& w FREE) 0) (if object (.marked o) (!= (& w MARKED) 0)))]
-            (if live
-                (do (if object (set! (.marked o) false) (store! (at c) (& w (^ MARKED -1))))
-                    (when (!= run 0) (free-cell! run (- c run 8)) (set! run 0)))
-                (do (when (= (& w FREE) 0)
-                      (set! (.used h) (- (.used h) size))
-                      (when object (set! n (+ n 1))))
-                    (when (= run 0) (set! run c))))
-            (set! c (+ c 8 size))))
-        ; What is free at the end of the last is room to make cells in again.
-        (when (!= run 0) (if (or last (.alone ch)) (set! top run) (free-cell! run (- (.top ch) run 8))))
-        (if (and (.alone ch) (= top (.start ch)))
-            (free (p/cast (ptr i8) (.start ch)))
-            (push! (mut chunks) (Chunk :start (.start ch) :top (if (.alone ch) (.top ch) top) :end (.end ch) :alone (.alone ch))))))
-    (free! (field h chunks))
-    (set! (.chunks h) chunks)
-    (set! (.freed h) (+ (.freed h) n))
-    (set! (.collections h) (+ (.collections h) 1))
-    (set! (.limit h) (if (.stress h) -1 (max FIRST-LIMIT (* 2 (.used h)))))))
+;;; What was not reached is no more: its lines are given out again. Only pages that something was made in since
+;;; the last collection can have lost anything, but for a major one.
+(defn finish! [] (-> void)
+  (let [h (heap)]
+    (if (.major h)
+        (do
+          (set! (.len (.open h)) 0)
+          (let [(mut i) 0]
+            (while (< i (.pages h))
+              (let [s (state i)]
+                (cond (= s LINED) (do (reopen! i) (set! i (+ i 1)))
+                      (> s FIRST) (do (large-swept! i) (set! i (+ i (- s FIRST))))
+                      :else (set! i (+ i 1))))))
+          (set! (.majors h) (+ (.majors h) 1))
+          (set! (.major-at h) (max LEAST (* 2 (.reached h)))))
+        (do
+          (for [page (.taken h)] (reopen! page))
+          (for [page (.large h)] (large-swept! page))))
+    (set! (.len (.taken h)) 0)
+    (set! (.len (.large h)) 0)
+    (set! (.at h) 0) (set! (.end h) 0) (set! (.wide-at h) 0) (set! (.wide-end h) 0)
+    (set! (.minors h) (+ (.minors h) 1))
+    (set! (.used h) (.reached h))
+    (set! (.limit h) (if (.stress h) -1 (+ (.reached h) YOUNG)))))
+;;; A page of lines, after a collection: free where none is marked, or else to give lines out of, if
+;;; there are enough of them.
+(defn reopen! [(page i64)] (-> void)
+  (let [h (heap) at (p/cast (ptr i64) (p/index (.lines h) (* page LINES))) (mut n) 0]
+    ; Eight lines at a time, each a byte that is 1 or 0.
+    (for [i (range 0 (/ LINES 8))] (set! n (+ n (& (>> (* (load (p/index at i)) 0x0101010101010101) 56) 255))))
+    (cond (= n 0) (free-page! page)
+          (>= (- LINES n) WORTH) (push! (field h open) page)
+          :else (do))))
+(defn large-swept! [(page i64)] (-> void)
+  (let [o (p/cast (ptr Object) (address page)) count (- (state page) FIRST)]
+    (when (!= (.mark o) (.mark (heap))) (for [i (range 0 count)] (free-page! (+ page i))))))
 
 ;;; ---- the rest of the vocabulary ----------------------------------------------------------------
 ;;; The words a description is compiled to that are no operators of Coil's. engine/build.coil has

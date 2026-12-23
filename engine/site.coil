@@ -29,11 +29,14 @@
 (const REFERENCE 1)
 (const VALUE 2)
 
-(defstruct Sites [(started bool) (all (ArrayList (ptr i64)))])
+(defstruct Sites [(started bool) (all (ArrayList (ptr i64))) (changed (ArrayList (ptr i64)))])
+;;; Those that remember something more since the last collection.
+(defn changed [] (-> (ArrayList (ptr i64))) (all) (.changed (field the-sites cell)))
+(defn seen-all! [] (-> void) (all) (set! (.len (.changed (field the-sites cell))) 0))
 (def the-sites (var-static Sites (zeroed Sites)))
 (defn all [] (-> (ArrayList (ptr i64)))
   (let [s (field the-sites cell)]
-    (when (not (.started s)) (set! (.all s) (ArrayList::new [(ptr i64)] (malloc-allocator))) (set! (.started s) true))
+    (when (not (.started s)) (set! (.all s) (ArrayList::new [(ptr i64)] (malloc-allocator))) (set! (.changed s) (ArrayList::new [(ptr i64)] (malloc-allocator))) (set! (.started s) true))
     (.all s)))
 
 (defn site! [] (-> (ptr i64))
@@ -153,4 +156,6 @@
           (store! (p/index e 2) fits)
           (store! (p/index e 3) what)
           (for [i (range 0 FOUND)] (store! (p/index e (+ 4 i)) (get words i)))
-          (store! site (+ (entries site) 1)))))))
+          (store! site (+ (entries site) 1))
+          (all)
+          (let [s (field the-sites cell)] (push! (field s changed) site)))))))
