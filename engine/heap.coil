@@ -91,12 +91,14 @@
 (defstruct Kind [(name String) (words i64) (what (ptr i64))])
 
 ;;; `used`: the bytes of all objects and blocks; at more than `limit`, or always where `stress` is set, it is
-;;; time to collect. `held`: objects the runtime has in its hands, which are reached whatever else does.
+;;; time to collect. `held`: objects the runtime has in its hands, which are reached whatever else does;
+;;; and `made`, of `count` with room for `room`, those compiled code made (`made-for-code`).
 ;;; `chunks`, by address; `small`, the first free cell of each size up to SMALL words, each the next
 ;;; in its first word; `large`, those of more.
 (defstruct Heap
   [(kinds (ptr Kind)) (used i64) (limit i64) (stress bool)
    (grey (ArrayList (ptr Object))) (held (ArrayList (ptr Object)))
+   (made (ptr i64)) (count i64) (room i64)
    (chunks (ArrayList Chunk)) (small (ArrayList i64)) (large i64) (collections i64) (freed i64)])
 ;;; Memory cells are made in: from `start` to `top` they are, and on to `end` is room for more. One
 ;;; made for a cell too large for the others is that cell alone.
@@ -115,7 +117,8 @@
 (defn start! [(kinds (ptr Kind))] (-> void)
   (let [h (heap) a (malloc-allocator)]
     (set! (.kinds h) kinds)
-    (set! (.limit h) FIRST-LIMIT)
+    ; Where it is to collect at every chance, it is always time.
+    (set! (.limit h) (if (.stress h) -1 FIRST-LIMIT))
     (set! (.grey h) (ArrayList::new [(ptr Object)] a))
     (set! (.held h) (ArrayList::new [(ptr Object)] a))
     (set! (.chunks h) (ArrayList::new [Chunk] a))
@@ -123,7 +126,7 @@
     (for [_ (range 0 (+ SMALL 1))] (push! (field h small) 0))
     (set! (.large h) 0)))
 ;;; Collect at every chance there is: for finding what a collector would miss.
-(defn stress! [] (-> void) (set! (.stress (heap)) true))
+(defn stress! [] (-> void) (set! (.stress (heap)) true) (set! (.limit (heap)) -1))
 
 ;;; Memory that stays as long as the program does.
 (defn memory! [(size i64)] (-> (ptr i8))
@@ -138,6 +141,30 @@
     (set! (.kind o) (cast i32 kind))
     (set! (.marked o) false)
     o))
+
+;;; ---- made by compiled code ---------------------------------------------------------------------------
+;;; What compiled code makes is held from when it is made till the case of an operation that made it
+;;; is done: what it does between may let the collector run, and what was made may be had by nothing
+;;; else yet. The case puts `count` back as it was (engine/build.coil `release!`). Neither of these
+;;; collects.
+(defn made-for-code :cc (cc/NativeCc::C) [(kind i64)] (-> i64)
+  (let [o (make! kind) h (heap)]
+    (when (>= (.count h) (.room h))
+      (let [room (max 64 (* 2 (.room h))) at (p/cast (ptr i64) (memory! (* 8 room)))]
+        (for [i (range 0 (.count h))] (store! (p/index at i) (load (p/index (.made h) i))))
+        (when (!= (p/cast i64 (.made h)) 0) (free (p/cast (ptr i8) (.made h))))
+        (set! (.made h) at)
+        (set! (.room h) room)))
+    (store! (p/index (.made h) (.count h)) (p/cast i64 o))
+    (set! (.count h) (+ (.count h) 1))
+    (p/cast i64 o)))
+(defn buffer-for-code :cc (cc/NativeCc::C) [(room i64) (fill i64)] (-> i64) (p/cast i64 (.at (buffer! room fill))))
+;;; Those compiled code made and holds.
+(defn made-held [] (-> (slice i64)) (let [h (heap)] (slice::new (.made h) (.count h))))
+(defn count-at [] (-> i64) (p/cast i64 (field (heap) count)))
+;;; Where the word is that says how much is used, and the most before it is time to collect.
+(defn used-at [] (-> i64) (p/cast i64 (field (heap) used)))
+(defn limit-at [] (-> i64) (p/cast i64 (field (heap) limit)))
 
 ;;; ---- cells -------------------------------------------------------------------------------------------
 (defn at [(a i64)] (-> (ptr i64)) (p/cast (ptr i64) a))
@@ -219,7 +246,7 @@
     new))
 
 ;;; ---- collecting ----------------------------------------------------------------------------------
-(defn time? [] (-> bool) (let [h (heap)] (and (!= (p/cast i64 (.kinds h)) 0) (or (.stress h) (> (.used h) (.limit h))))))
+(defn time? [] (-> bool) (let [h (heap)] (and (!= (p/cast i64 (.kinds h)) 0) (> (.used h) (.limit h)))))
 (defn mark-object! [(o (ptr Object))] (-> void)
   (when (and (not (none? o)) (not (.marked o)))
     (set! (.marked o) true)
@@ -278,7 +305,7 @@
     (set! (.chunks h) chunks)
     (set! (.freed h) (+ (.freed h) n))
     (set! (.collections h) (+ (.collections h) 1))
-    (set! (.limit h) (max FIRST-LIMIT (* 2 (.used h))))))
+    (set! (.limit h) (if (.stress h) -1 (max FIRST-LIMIT (* 2 (.used h)))))))
 
 ;;; ---- the rest of the vocabulary ----------------------------------------------------------------
 ;;; The words a description is compiled to that are no operators of Coil's. engine/build.coil has

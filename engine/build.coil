@@ -20,14 +20,19 @@
 ;;; site of them, where a collector may look at what the code holds.
 ;;; `sites` has, for each mapped call, `now`: what the compiler says it is of (an instruction of the IR).
 ;;; `gives`: of each meeting, the ways that came to it (`give!`). `calls`: how many calls a collector
-;;; may find the frame in have been made, after which code goes on.
+;;; may find the frame in have been made, after which code goes on. `made`: the functions of the
+;;; runtime compiled code makes objects with (`new!`).
 ;;; A value, `v`; or a place in memory, `offset` from `v`, that holds what `kind` says. `memory` is
 ;;; which memory that is: a place of one is never one of another, so the compile keeps what it
 ;;; read of the one while others are written.
 (defstruct X [(kind i64) (v u32) (offset i64) (memory i64)])
 (defn x [(kind i64) (v u32)] (-> X) (X :kind kind :v v :offset 0 :memory 0))
 (defstruct Builder [(f (ptr cir/Func)) (runtime (ptr u32)) (yes i64) (no i64) (maps (ptr cir-maps/Maps)) (now i64) (sites (ptr (ArrayList i64)))
-                    (gives (ArrayList Give)) (calls i64)])
+                    (gives (ArrayList Give)) (calls i64) (made Made)])
+;;; The functions of the heap that compiled code calls with no frame, which never collect, and the
+;;; door through which a case that made objects lets the collector run where it is time (`release!`).
+(defstruct Made [(make u32) (buffer u32) (release u32)])
+(defn no-made [] (-> Made) (Made :make (: 0 u32) :buffer (: 0 u32) :release (: 0 u32)))
 (defstruct Give [(to u32) (count i64) (x X)])
 (defn no-gives [] (-> (ArrayList Give)) (ArrayList::new [Give] (malloc-allocator)))
 (defn no-sites [] (-> (ptr (ArrayList i64))) (p/cast (ptr (ArrayList i64)) 0))
@@ -232,6 +237,46 @@
                 (= (.kind a) PAIR) (panic "a buffer or a text is no key")
                 :else (.v a))]
     (compare b cir/P-EQ w (const! b key))))
+
+;;; ---- making ---------------------------------------------------------------------------------------
+;;; What the function of the runtime that `symbol` names gives for these words, called as a function
+;;; of C is: one that no collector finds the frame of, as it never collects.
+(defn plain! [(b (ptr Builder)) (symbol u32) (args (slice u32))] (-> u32)
+  (when (= symbol (: 0 u32)) (panic "compiled code makes objects where it is not told how"))
+  (let [a (malloc-allocator) (mut all) (ArrayList::new [u32] a) (mut flags) (ArrayList::new [u32] a) (mut types) (ArrayList::new [u8] a)]
+    (for [y args] (push! (mut all) y) (push! (mut flags) (: 0 u32)))
+    (push! (mut types) (cast u8 cop/T-I64))
+    (let [v (cir/call! (.f b) symbol (cir/none) (p/cast (ptr (ArrayList u32)) (mut all)) (p/cast (ptr (ArrayList u32)) (mut flags))
+                       (p/cast (ptr (ArrayList u8)) (mut types)) false)]
+      (free! (mut all))
+      (free! (mut flags))
+      (free! (mut types))
+      v)))
+;;; A new object of kind `kind`, held till the case is done (`release!`).
+(defn new! [(b (ptr Builder)) (kind i64)] (-> X) (x REFERENCE (plain! b (.make (.made b)) [(const! b kind)])))
+;;; A new buffer of `room` words, each `fill`, put in `place` (two words: where, and its room).
+(defn buffer-in! [(b (ptr Builder)) (place X) (room X) (fill i64)] (-> void)
+  (when (!= (.kind place) PAIR) (panic "a buffer is put only where a buffer is"))
+  (let [r (operand b room INT) at (plain! b (.buffer (.made b)) [(.v r) (const! b fill)])
+        s (cir/store-mem! (.f b) (.v place) at (.offset place) 8) t (cir/store-mem! (.f b) (.v place) (.v r) (+ (.offset place) 8) 8)]
+    (cir/keeps! (.f b) s (.memory place))
+    (cir/keeps! (.f b) t (.memory place))))
+;;; How many objects compiled code holds (engine/heap.coil `made-for-code`), before a case makes any.
+(defn mark! [(b (ptr Builder))] (-> X) (x INT (cir/load-mem! (.f b) cop/T-I64 (const! b (heap/count-at)) 0 8 false)))
+;;; The case that made objects since `mark` is done, and gives `r`: they are held no more, and where it
+;;; is time, the collector runs, given `r`.
+(defn release! [(b (ptr Builder)) (r X) (mark X)] (-> X)
+  (let [f (.f b) v (as-value b r (.yes b) (.no b)) done (meeting! b) time (cold! b) on (block! b)]
+    (cir/store-mem! f (const! b (heap/count-at)) (.v mark) 0 8)
+    (let [used (cir/load-mem! f cop/T-I64 (const! b (heap/used-at)) 0 8 false)
+          limit (cir/load-mem! f cop/T-I64 (const! b (heap/limit-at)) 0 8 false)]
+      (cir/condbr! f (.v (compare b cir/P-SGT used limit)) time on))
+    (at! b on)
+    (give! b done v)
+    (at! b time)
+    (give! b done (x VALUE (runtime! b (.release (.made b)) [(.v v)])))
+    (at! b done)
+    (met b done)))
 
 ;;; ---- entering -------------------------------------------------------------------------------------
 ;;; What the function whose code word is `code` gives for these values, called as compiled code calls

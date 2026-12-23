@@ -209,8 +209,9 @@
 ;;; to `missed`, as no later case may be tried before what this one finds is known.
 (defn built-case! [(to (mut Out)) (m (ptr Model)) (o Operation) (k i64)] (-> void)
   (let [a (expansion-allocator) c (get (.cases o) k) body (tree/child c 1) (mut refused) false (mut s) (declared m o run/BUILT)
-        keyed (keyed-of m o c) (mut out) (StringBuilder::new a) (mut open) 0 (mut words) 0 (mut given-up) false]
+        keyed (keyed-of m o c) (mut out) (StringBuilder::new a) (mut open) 0 (mut words) 0 (mut given-up) false (mut allocates) false]
     (set! (.refused s) (p/cast (ptr bool) (mut refused)))
+    (set! (.allocates s) (p/cast (ptr bool) (mut allocates)))
     ; Each operand is given as a value, or as what compiled code knows it to be already.
     (format! (mut out) "(defn build-{}-{} [(b (ptr build/Builder)) " (.name o) k)
     (for [p (.params o)] (if (.rest p) (format! (mut out) "(w-{} (slice build/X)) " (.name p)) (format! (mut out) "(w-{} build/X) " (.name p))))
@@ -254,7 +255,11 @@
         ; An error is the runtime's to say.
         (raises? c) (push-str! (mut out) " (do (build/leave! b missed) (build/word-of b heap/ABSENT))")
         (not refused)
-          (if (types/same? (.type x) (Type::Nothing)) (format! (mut out) " (do {} (build/word-of b heap/ABSENT))" (.code x)) (format! (mut out) " {}" (.code x)))
+          (let [gives (if (types/same? (.type x) (Type::Nothing)) (format a "(do {} (build/word-of b heap/ABSENT))" (.code x)) (.code x))]
+            ; What it makes is held till it is done (engine/heap.coil).
+            (if allocates
+                (format! (mut out) " (let [mark- (build/mark! b)] (build/release! b {} mark-))" gives)
+                (format! (mut out) " {}" gives)))
         :else
           (do (body-function! (mut to) m o k)
               (format! (mut out) " (build/call! b {} [" (- (len (.called to)) 1))
@@ -398,6 +403,11 @@
 (defn operands-of :cc (cc/NativeCc::C) [(operation i64)] (-> i64) (get OPERANDS operation))
 (defn fixed-of :cc (cc/NativeCc::C) [(operation i64) (k i64)] (-> bool) (fixed? operation k))
 (defn called-of :cc (cc/NativeCc::C) [(i i64)] (-> (ptr i8)) (called i))
+(defn release :cc (cc/NativeCc::C) [(record u64) (given i64)] (-> i64)
+  (frames/from! record)
+  (collect/maybe! given)
+  (frames/back!)
+  given)
 ;;; Whether better code of the operation, as the site has it, gives a number wherever it gives anything.
 (defn number-of :cc (cc/NativeCc::C) [(operation i64) (site (ptr i64))] (-> bool)
   (let [n (site/last-taken site (get CASES operation)) (mut all) (> n 0)]
@@ -405,7 +415,7 @@
     all))
 (defn language [] (-> language/Language)
   (language/Language :operate (fnptr-of operate) :build-operation (fnptr-of build-operation-of) :build-truth (fnptr-of build-truth)
-    :operations OPERATIONS :operands (fnptr-of operands-of) :fixed (fnptr-of fixed-of) :calls CALLED :called (fnptr-of called-of) :counts (fnptr-of counts-of)
+    :operations OPERATIONS :operands (fnptr-of operands-of) :fixed (fnptr-of fixed-of) :calls CALLED :called (fnptr-of called-of) :counts (fnptr-of counts-of) :release (fnptr-of release)
     :number (fnptr-of number-of) :whole (fnptr-of whole-of) :rest (fnptr-of rest-of) :truth (fnptr-of truth-of)
     :yes YES :no NO))
 ")

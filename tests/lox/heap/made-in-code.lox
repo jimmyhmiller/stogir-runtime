@@ -1,0 +1,22 @@
+// Instances, closures and their cells made by compiled code, while what is called makes enough for
+// the collector to run.
+class Pair {
+  init(a, b) {
+    var junk = nil;
+    for (var i = 0; i < 10; i = i + 1) junk = Pair2(junk, "x" + "y");
+    this.a = a; this.b = b;
+  }
+}
+class Pair2 { init(a, b) { this.a = a; this.b = b; } }
+fun counter() { var n = 0; fun more() { n = n + 1; return n; } return more; }
+var all = nil;
+var total = 0;
+for (var i = 0; i < 600; i = i + 1) {
+  all = Pair(i, all);
+  var c = counter(); c(); total = total + c();
+}
+var n = 0; var sum = 0;
+for (var at = all; at != nil; at = at.b) { n = n + 1; sum = sum + at.a; }
+print n; // expect: 600
+print sum; // expect: 179700
+print total; // expect: 1200

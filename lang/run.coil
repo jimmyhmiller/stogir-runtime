@@ -20,7 +20,9 @@
 (const BUILT "(build/")
 ;;; `refused`, where it is no null, is set where only a function of the runtime can do what is built,
 ;;; instead of that being an error: whoever builds tries first whether compiled code can do it all.
-(defstruct Scope [(m (ptr Model)) (names (ArrayList Name)) (gives Type) (way String) (refused (ptr bool))])
+;;; Built (compiled code), `allocates` says whether what is built makes objects, and `depth` how many
+;;; calls it is built inside (`call!`).
+(defstruct Scope [(m (ptr Model)) (names (ArrayList Name)) (gives Type) (way String) (refused (ptr bool)) (allocates (ptr bool)) (depth i64)])
 (defn built? [(s Scope)] (-> bool) (= (.way s) BUILT))
 ;;; A word of the vocabulary, said of `with`.
 (defn does [(s Scope) (word String) (with String)] (-> String)
@@ -56,9 +58,13 @@
 (defn cat [(a String) (b String)] (-> String) (format (expansion-allocator) "{}{}" a b))
 (defn nothing [] (-> Type) (Type::Nothing))
 
-(defn scope [(m (ptr Model)) (gives Type)] (-> Scope) (Scope :m m :names (list [Name]) :gives gives :way DONE :refused (p/cast (ptr bool) 0)))
+(defn scope [(m (ptr Model)) (gives Type)] (-> Scope) (Scope :m m :names (list [Name]) :gives gives :way DONE :refused (p/cast (ptr bool) 0) :allocates (p/cast (ptr bool) 0) :depth 0))
 (defn copy [(s Scope)] (-> Scope)
-  (let [(mut names) (list [Name])] (for [n (.names s)] (push! (mut names) n)) (Scope :m (.m s) :names names :gives (.gives s) :way (.way s) :refused (.refused s))))
+  (let [(mut names) (list [Name])] (for [n (.names s)] (push! (mut names) n)) (Scope :m (.m s) :names names :gives (.gives s) :way (.way s) :refused (.refused s) :allocates (.allocates s) :depth (.depth s))))
+;;; What is built makes objects.
+(defn allocates! [(s Scope)] (-> void) (when (!= (p/cast i64 (.allocates s)) 0) (store! (.allocates s) true)))
+;;; How many calls deep compiled code builds what it calls in place.
+(const DEEPEST 3)
 (defn declare! [(s (mut Scope)) (name String) (type Type)] (-> String)
   ; A Coil name of its own, so that no name of a description is one of Coil's.
   (let [code (cat "v-" name)]
@@ -389,8 +395,10 @@
     (_ (tree/fail part "only a buffer has places"))))
 
 (defn call! [(s (mut Scope)) (name Node) (args Node)] (-> Made)
-  (if (and (built? s) (= (tree/text name) "truth")) (truth-in-place! (mut s) name args)
-  (do
+  (cond
+  (and (built? s) (= (tree/text name) "truth")) (truth-in-place! (mut s) name args)
+  (and (built? s) (!= (tree/text name) "grown")) (in-place! (mut s) name args)
+  :else (do
   (done-only s name "a call")
   (let [a (expansion-allocator) m (load (.m s)) f (model/function-named m (tree/text name)) given (tree/children args)
         (mut out) (StringBuilder::new a)]
@@ -407,6 +415,31 @@
             (for [i (range 0 (len given))] (format! (mut out) " {}" (wanted! (mut s) (get given i) (.type (get (.params to) i)))))
             (push-str! (mut out) ")")
             (made (finish! (mut out)) (.gives to)))))))))
+;;; A function of the description, built into compiled code in place: what it does, with what it is
+;;; given as its parameters. One that is given (a function of the runtime), or calls too deep, is
+;;; done by the runtime.
+(defn in-place! [(s (mut Scope)) (name Node) (args Node)] (-> Made)
+  (let [a (expansion-allocator) m (load (.m s)) f (model/function-named m (tree/text name)) given (tree/children args)
+        (mut out) (StringBuilder::new a)]
+    (when (< f 0) (tree/fail name (format a "there is no function {}" (tree/text name))))
+    (let [to (get (.functions m) f) (mut own) (scope (.m s) (.gives to))]
+      (when (!= (len given) (len (.params to))) (tree/fail args (format a "{} takes {}, and is given {}" (.name to) (len (.params to)) (len given))))
+      (if (or (.given to) (>= (.depth s) DEEPEST))
+          (do (done-only s name "a call") (made "(build/word-of b heap/ABSENT)" (.gives to)))
+          (do
+            (set! (.way own) (.way s))
+            (set! (.refused own) (.refused s))
+            (set! (.allocates own) (.allocates s))
+            (set! (.depth own) (+ (.depth s) 1))
+            ; Each parameter a Coil name of its own, so that what it is given is of the caller's.
+            (push-str! (mut out) "(let [")
+            (for [i (range 0 (len given))]
+              (let [p (get (.params to) i) code (format a "i{}-{}-{}" (.depth s) i (.name p))]
+                (format! (mut out) "{} {} " code (wanted! (mut s) (get given i) (.type p)))
+                (push! (mut (.names own)) (Name :name (.name p) :code code :type (.type p) :held (.type p)))))
+            (let [x (made! (mut own) (.body to)) gives (.gives to)]
+              (format! (mut out) "] {})" (if (types/same? gives (nothing)) (.code x) (fit own (.body to) x gives)))
+              (made (finish! (mut out)) gives)))))))
 ;;; What the language takes for true is a test of a word or two, so compiled code does it itself.
 (defn truth-in-place! [(s (mut Scope)) (name Node) (args Node)] (-> Made)
   (let [m (load (.m s)) f (get (.functions m) (model/function-named m "truth")) x (made! (mut s) (tree/child args 0)) (mut own) (scope (.m s) (Type::Truth))]
@@ -417,7 +450,7 @@
 (defn coil-name [(name String)] (-> String) (cat "fn-" name))
 
 (defn new! [(s (mut Scope)) (n Node)] (-> Made)
-  (done-only s n "a new object")
+  (if (built? s) (new-built! (mut s) n)
   (let [a (expansion-allocator) m (load (.m s)) k (model/object-named m (tree/name-of n)) (mut out) (StringBuilder::new a)]
     (when (< k 0) (tree/fail n "there is no object of this name"))
     (let [fields (.fields (get (.objects m) k)) given (tree/children n)]
@@ -435,6 +468,37 @@
           (when (!= times 1) (tree/fail n (format a "{} is to be given once" (.name f))))
           (format! (mut out) " (store! (heap/word [{}] made- {}) g-{})" (types/coil (.type f)) (field-place m k i) (.name f))))
       (push-str! (mut out) " made-)")
+      (made (finish! (mut out)) (Type::Object k))))))
+;;; The same in compiled code. A buffer is made in place, of the room written (`array`); bytes, and
+;;; what is none, are given only by the runtime.
+(defn new-built! [(s (mut Scope)) (n Node)] (-> Made)
+  (let [a (expansion-allocator) m (load (.m s)) k (model/object-named m (tree/name-of n)) (mut out) (StringBuilder::new a)
+        (mut stores) (StringBuilder::new a) made-at (format a "made-{}" (.depth s))]
+    (when (< k 0) (tree/fail n "there is no object of this name"))
+    (allocates! s)
+    (let [fields (.fields (get (.objects m) k)) given (tree/children n)]
+      (push-str! (mut out) "(let [")
+      (for [i (range 0 (len fields))]
+        (let [f (get fields i) (mut times) 0]
+          (for [g given]
+            (when (and (tree/tag? g "init") (= (tree/name-of g) (.name f)))
+              (set! times (+ times 1))
+              (let [value (inner (tree/child g 1)) place (format a "(build/word b {} {} {} build/{})" made-at (field-place m k i) (.number f) (types/built (.type f)))]
+                (cond
+                  (tree/tag? value "array")
+                    (let [type (model/type-of m (tree/child value 0)) room (wanted! (mut s) (tree/child value 1) (Type::Int))]
+                      (format! (mut out) "g-{} {} " (.name f) room)
+                      (format! (mut stores) " (build/buffer-in! b {} g-{} {})" place (.name f) (types/empty type)))
+                  (match (.type f) (Type::Many [_] true) (Type::Bytes [] true) (_ false))
+                    (do (done-only s g "a buffer or bytes that are not new") (format! (mut out) "g-{} (build/word-of b 0) " (.name f)))
+                  :else
+                    (let [x (made! (mut s) value)]
+                      (if (types/same? (.type x) (nothing))
+                          (do (done-only s g "none in a new object") (format! (mut out) "g-{} (build/word-of b 0) " (.name f)))
+                          (do (format! (mut out) "g-{} {} " (.name f) (fit s value x (.type f)))
+                              (format! (mut stores) " (build/store b {} g-{})" place (.name f)))))))))
+          (when (!= times 1) (tree/fail n (format a "{} is to be given once" (.name f))))))
+      (format! (mut out) "{} (build/new! b {})] (do{} {}))" made-at k (finish! (mut stores)) made-at)
       (made (finish! (mut out)) (Type::Object k)))))
 
 ;;; A text with others in it.
@@ -484,6 +548,8 @@
             (let [x (made! (mut s) (tree/child step 1)) code (declare! (mut s) (tree/name-of step) (.type x))]
               (format! (mut out) " (let [(mut {}) {}]" code (.code x))
               (set! open (+ open 1)))
+          (and (built? s) (or (= t "for") (= t "while") (= t "return")))
+            (done-only s step "a loop, or a return")
           (= t "for")
             (let [from (wanted! (mut s) (tree/child step 1) (Type::Int)) to (wanted! (mut s) (tree/child step 2) (Type::Int))
                   (mut own) (copy s) code (declare! (mut own) (tree/name-of step) (Type::Int))]

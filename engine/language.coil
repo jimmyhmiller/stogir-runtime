@@ -21,6 +21,9 @@
    ; Of a fixed operand, whether it is a whole number; and whether an operation takes any number at the end.
    (whole (fnptr (cc/NativeCc::C) [i64 i64] bool))
    (rest (fnptr (cc/NativeCc::C) [i64] bool))
+   ; Where a case of compiled code that made objects is done and it is time to collect: given what it
+   ; gives, which it gives; called through a door.
+   (release (fnptr (cc/NativeCc::C) [u64 i64] i64))
    ; The functions of the runtime compiled code calls, by number.
    (calls i64)
    (called (fnptr (cc/NativeCc::C) [i64] (ptr i8)))

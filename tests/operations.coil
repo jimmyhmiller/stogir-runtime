@@ -112,19 +112,19 @@
         :else false))
 
 ;;; ---- compiled --------------------------------------------------------------------------------------------
-(defstruct Compiled [(maker (ptr code/Maker)) (runtime (ArrayList u32))])
+(defstruct Compiled [(maker (ptr code/Maker)) (runtime (ArrayList u32)) (made build/Made)])
 (defn compiled [] (-> Compiled)
   (let [m (code/maker) (mut runtime) (ArrayList::new [u32] (malloc-allocator))]
     (for [i (range 0 ops/CALLED)]
       ; Through a door, as compiled code calls each (engine/frames.coil).
       (push! (mut runtime) (compile/door! m (format (malloc-allocator) "body{}" i) (p/cast u64 (ops/called i)) (ops/counts i))))
-    (Compiled :maker m :runtime runtime)))
+    (Compiled :maker m :runtime runtime :made (compile/made-of m (ops/language)))))
 
 ;;; The operation for what `s` remembers, with these fixed operands (the others are -1), at `level`:
 ;;; a function of its other operands.
 (defn operation! [(c (ptr Compiled)) (operation i64) (fixed (slice i64)) (s (ptr i64)) (level i64)] (-> code/Made)
   (let [(mut func) (cir/Func::new) f (p/cast (ptr cir/Func) (mut func))
-        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes ops/constant-True :no ops/constant-False :maps (build/no-maps) :now 0 :sites (build/no-sites) :gives (build/no-gives) :calls 0)
+        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes ops/constant-True :no ops/constant-False :maps (build/no-maps) :now 0 :sites (build/no-sites) :gives (build/no-gives) :calls 0 :made (.made (load c)))
         b (p/cast (ptr build/Builder) (mut builder))
         (mut x) (ArrayList::new [build/X] (malloc-allocator))]
     (cir/reset! f "function")

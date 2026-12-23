@@ -33,15 +33,21 @@
 ;;; what is called where there would be more; and `stub`, the address of what calls a function for
 ;;; compiled code where it has no code of its own to be called at yet.
 (defstruct Compiler [(language Language) (maker (ptr code/Maker)) (runtime (ArrayList u32)) (operate u32)
-                     (depth u64) (limit (ptr i64)) (overflow u32) (stub u64) (resume u32) (left u64) (wanted u64)])
+                     (depth u64) (limit (ptr i64)) (overflow u32) (stub u64) (resume u32) (left u64) (wanted u64) (made build/Made)])
 ;;; Each is called through a door (engine/frames.coil), which is what the symbol is of.
 (defn compiler [(l Language)] (-> Compiler)
   (let [m (code/maker) (mut runtime) (ArrayList::new [u32] (malloc-allocator)) called (.called l) counts (.counts l)]
     (for [i (range 0 (.calls l))]
       (push! (mut runtime) (door! m (format (malloc-allocator) "runtime-{}" i) (p/cast u64 (called i)) (counts i))))
     (Compiler :language l :maker m :runtime runtime :operate (door! m "operate" (p/cast u64 (p/cast (ptr i8) (.operate l))) 4)
+              :made (made-of m l)
               ; Till the program says otherwise, a count of its own, and no limit.
               :depth (p/cast u64 (zeroed-words 2)) :limit (p/index (p/cast (ptr i64) (zeroed-words 2)) 1) :overflow (: 0 u32) :stub (: 0 u64) :resume (: 0 u32) :left (p/cast u64 (zeroed-words 1)) :wanted (p/cast u64 (zeroed-words 1)))))
+;;; What compiled code makes objects with (engine/build.coil `Made`).
+(defn made-of [(m (ptr code/Maker)) (l Language)] (-> build/Made)
+  (build/Made :make (code/name! m "made-for-code" (p/cast u64 (p/cast (ptr i8) (fnptr-of heap/made-for-code))))
+              :buffer (code/name! m "buffer-for-code" (p/cast u64 (p/cast (ptr i8) (fnptr-of heap/buffer-for-code))))
+              :release (door! m "release" (p/cast u64 (p/cast (ptr i8) (.release l))) 1)))
 (defn zeroed-words [(n i64)] (-> (ptr i8))
   (let [at (p/cast (ptr i64) (heap/memory! (* 8 n)))] (for [i (range 0 n)] (store! (p/index at i) 0)) (p/cast (ptr i8) at)))
 ;;; What compiled code is to know of the program: see `Compiler`. `overflow`, `enter` and `resume`
@@ -279,7 +285,7 @@
         maps (code/mapping! (.maker c) f level)
         (mut sites) (ArrayList::new [i64] heap)
         (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps
-                                     :now -1 :sites (p/cast (ptr (ArrayList i64)) (mut sites)) :gives (build/no-gives) :calls 0)
+                                     :now -1 :sites (p/cast (ptr (ArrayList i64)) (mut sites)) :gives (build/no-gives) :calls 0 :made (.made c))
         (mut k) (Compile :b (p/cast (ptr build/Builder) (mut builder)) :c c :f g :places (ArrayList::new [u32] heap)
                          :blocks (ArrayList::new [u32] heap) :level level :owner owner :words (: 0 u32)
                          :live (ArrayList::new [u64] heap) :width (/ (+ (.places g) 63) 64) :until until

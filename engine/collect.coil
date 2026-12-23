@@ -33,6 +33,7 @@
   (table! (symbols/table))
   (table! (symbols/globals))
   (for [o (.held (load (heap/heap)))] (heap/mark-object! o))
+  (for [o (heap/made-held)] (heap/mark-object! (p/cast (ptr heap/Object) o)))
   (heap/trace!)
   (heap/sweep!))
 
