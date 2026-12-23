@@ -1,0 +1,14 @@
+// Better code made of the cases a site has seen still tries those before them: a new field of an
+// instance with room, which no instance had when the code was made, is not made room for again.
+class Shape { init(k) { this.k = k; } }
+class Square < Shape { }
+class Disc < Shape { }
+class Box < Square { init(k, h) { super.init(k); this.h = h; } }
+class Cell { init(shape, next) { this.shape = shape; this.next = next; } }
+var all = nil;
+for (var i = 0; i < 400; i = i + 1) { all = Cell(Square(i), all); all = Cell(Disc(i), all); all = Cell(Box(i, 2), all); }
+var n = 0;
+var sum = 0;
+for (var at = all; at != nil; at = at.next) { n = n + 1; sum = sum + at.shape.k; }
+print n; // expect: 1200
+print sum; // expect: 239400

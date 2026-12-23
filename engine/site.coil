@@ -8,7 +8,8 @@
 ;;; from the key. Every site stays as long as the program, and holds what it remembers: compiled
 ;;; code takes it for granted. A key with which
 ;;; the case does not fit, as a test of the key alone says, is remembered too, so that compiled code
-;;; goes on to the next case there. A full site remembers nothing more.
+;;; goes on to the next case there. A full site remembers nothing more. After the entries, a word of
+;;; which cases were done there, a bit each, so that better code is made of those alone.
 (module stogir-runtime.engine.site)
 (import "coil.primitive" :as p)
 (import "stogir-runtime.engine.heap" :as heap)
@@ -32,8 +33,9 @@
     (.all s)))
 
 (defn site! [] (-> (ptr i64))
-  (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 1 (* ENTRIES WIDTH)))))]
+  (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 2 (* ENTRIES WIDTH)))))]
     (store! at 0)
+    (store! (taken-at at) 0)
     (all)
     (let [s (field the-sites cell)] (push! (field s all) at))
     at))
@@ -42,6 +44,18 @@
 (defn none? [(site (ptr i64))] (-> bool) (= (p/cast i64 site) 0))
 
 (defn entries [(site (ptr i64))] (-> i64) (if (none? site) 0 (load site)))
+(defn taken-at [(site (ptr i64))] (-> (ptr i64)) (p/index site (+ 1 (* ENTRIES WIDTH))))
+;;; Case `case` was done here. Of more than there are bits for, all are as done.
+(defn taken! [(site (ptr i64)) (case i64)] (-> void)
+  (when (not (none? site))
+    (let [at (taken-at site)] (store! at (| (load at) (if (< case 63) (<< 1 case) -1))))))
+;;; Of `cases`, how many better code is to have: up to the last that was done here, or all where
+;;; nothing is remembered.
+(defn last-taken [(site (ptr i64)) (cases i64)] (-> i64)
+  (if (none? site) cases
+      (let [(mut n) 0 taken (load (taken-at site))]
+        (for [k (range 0 cases)] (when (!= (& taken (if (< k 63) (<< 1 k) -1)) 0) (set! n (+ k 1))))
+        n)))
 (defn entry [(site (ptr i64)) (j i64)] (-> (ptr i64))
   (when (or (< j 0) (>= j (entries site))) (panic "a site has no entry {}" j))
   (p/index site (+ 1 (* j WIDTH))))

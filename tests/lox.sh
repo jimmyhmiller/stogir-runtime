@@ -8,7 +8,8 @@ mkdir -p build
 coil build tools/lox.coil -o build/lox || exit 1
 ways=(lox-tiers lox-bytecode lox-compiled lox-soon lox-tiers-stress lox-bytecode-stress lox-compiled-stress lox-soon-stress)
 flags=("" "--bytecode" "--compiled" "--soon" "--stress" "--bytecode --stress" "--compiled --stress" "--soon --stress")
-for i in {1..8}; do printf '#!/bin/sh\nexec %s/build/lox %s "$@"\n' $PWD "$flags[$i]" > build/$ways[$i]; chmod +x build/$ways[$i]; done
+# Each run has at most 4 GB, so that one that goes wrong cannot take the machine's memory.
+for i in {1..8}; do printf '#!/bin/sh\nulimit -v 4000000\nexec %s/build/lox %s "$@"\n' $PWD "$flags[$i]" > build/$ways[$i]; chmod +x build/$ways[$i]; done
 for b in $ways; do
   python3 ../stogir-lox/tests/run.py build/$b ../stogir-lox/tests/lox "$@" > build/$b.out 2>&1 &
   python3 ../stogir-lox/tests/run.py build/$b tests/lox "$@" > build/$b.own.out 2>&1 &

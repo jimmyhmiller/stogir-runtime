@@ -176,6 +176,7 @@
         (set! open (+ open 1))))
     (if (!= found "") (format! (mut out) "(return-from :whole {})" (if (raises? c) "-1" found))
         (let [x (run/made! (mut s) (tree/child c 1))]
+          (format! (mut out) "(site/taken! site {}) " k)
           (when (.keyed keyed)
             (format! (mut out) "(site/remember! site {} {} {} true" k key (| what whats))
             (for [i (range 0 FOUND)] (format! (mut out) " {}" (if (< i (len words)) (get words i) "0")))
@@ -283,11 +284,13 @@
     (format! (mut (.text to)) "site (site/none)] (frames/from! record) (let [r- (block :whole {} (unreachable))] (collect/maybe! r-) (frames/back!) r-)))\n" (done-case (mut s) o k ""))))
 
 ;;; ---- by number, for whoever does not know the language --------------------------------------------
-;;; An operation in compiled code: its cases in turn, each keyed one once for each entry of the site
-;;; that is of it, with its operands, and what it gives. Where a key is none of the site's, to `missed`.
+;;; An operation in compiled code: its cases in turn, up to the last that the site has seen done
+;;; (one before it has to be tried, for whether that fits), each keyed one once for each entry of the
+;;; site that is of it, with its operands, and what it gives. Where a key is none of the site's, or no
+;;; case so far fits, to `missed`.
 (const BUILD-OPERATION "(defn build-operation [(b (ptr build/Builder)) (operation i64) (x (slice build/X)) (site (ptr i64)) (missed u32)] (-> build/X)
   (let [done (build/meeting! b)]
-    (for [k (range 0 (get CASES operation))]
+    (for [k (range 0 (site/last-taken site (get CASES operation)))]
       (let [otherwise (build/cold! b)]
         (if (keyed? operation k)
             (let [(mut entries) 0]
