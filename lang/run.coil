@@ -313,12 +313,13 @@
             (do (format! (mut first) " {}" (wanted! (mut s) g (Type::Any))) (set! any true)))))
     (format a "{} {}" (if any (format a "[{}]" (finish! (mut first))) "(slice::new (p/cast (ptr i64) 0) 0)") rest)))
 
-;;; `name "…"`: the one name that says it (engine/symbols.coil), which compiled code has as it is made.
+;;; `name "…"`: the one name that says it (engine/symbols.coil), which compiled code has as it is made,
+;;; and the runtime finds once (reader `names-text`).
 (defn symbol! [(s Scope) (n Node)] (-> Made)
   (let [a (expansion-allocator) m (load (.m s)) f (model/function-named m "symbol")]
     (when (< f 0) (tree/fail n "nothing says what a name is (symbols)"))
     (let [gives (.gives (get (.functions m) f))
-          word (format a "(symbols/named (fnptr-of make-symbol) (text/of \"{}\"))" (tree/raw (tree/child n 0)))
+          word (format a "(name-written {})" (model/name-number! (.m s) (tree/raw (tree/child n 0))))
           as (if (types/reference? gives) (format a "(heap/object {})" word) word)]
       (made (if (built? s) (if (types/reference? gives) (format a "(build/object-of b {})" as) (format a "(build/word-of b {})" as)) as) gives))))
 

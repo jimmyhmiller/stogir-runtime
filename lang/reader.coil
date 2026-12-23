@@ -61,7 +61,16 @@
         (for [item (tree/children f)]
           (when (tree/tag? item "meaning")
             (push-str! (mut out) (program-text (mut m) files item (tree/beside (.path (.file f)) (tree/text (tree/child item 0))) (.path (.file f)))))))
+      (push-str! (mut out) (names-text m))
       (finish! (mut out)))))
+;;; The names written in the description (`name "…"`), each found among the program's the first time
+;;; it is wanted, and the same from then on.
+(defn names-text [(m model/Model)] (-> String)
+  (let [a (expansion-allocator) (mut out) (StringBuilder::new a) n (len (.names m))]
+    (when (> n 0) (format! (mut out) "(defstruct Written [(cells (ptr i64))])\n(def written (var-static Written (zeroed Written)))\n(defn name-written [(i i64)] (-> i64)\n  (let [w (field written cell)]\n    (when (= (p/cast i64 (.cells w)) 0)\n      (set! (.cells w) (p/cast (ptr i64) (heap/memory! (* 8 {}))))\n      (for [j (range 0 {})] (store! (p/index (.cells w) j) 0)))\n    (let [at (p/index (.cells w) i)]\n      (when (= (load at) 0) (store! at (symbols/named (fnptr-of make-symbol) (text/of (name-text i)))))\n      (load at))))\n(defn name-text [(i i64)] (-> String) (cond" n n)
+      (for [i (range 0 n)] (format! (mut out) " (= i {}) \"{}\"" i (get (.names m) i)))
+      (push-str! (mut out) " :else (panic \"no name {} is written in the description\" i)))\n"))
+    (finish! (mut out))))
 
 ;;; Where the grammar recovers from an error, and what an error is at (`recover`, `tokens`).
 (defn recovery-text [(files (ArrayList Node)) (item Node)] (-> String)
