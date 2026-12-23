@@ -143,7 +143,7 @@
 ;;; is ever of another kind, it is known till the place is given another value, on the straight way
 ;;; on from there (`forget!`). Only where a case the code was not made for leaves, may it go on.
 (defn found-kinds! [(k (ptr Compile)) (i ir/Instruction)] (-> void)
-  (when (!= (.owner k) 0)
+  (when (and (!= (.owner k) 0) (not (site/open? (.site i))))
     (let [proves (.proves (.language (.c k)))]
       (for [j (range 0 (len (.args i)))]
         (when (not (fixed? k (.a i) j))
@@ -178,7 +178,7 @@
     (let [build-operation (.build-operation l) r (build-operation b (.a i) (data (slice x)) (len x) (.site i) missed)]
       (build/give! b done r)
       (build/at! b missed)
-      (if (!= (.owner k) 0)
+      (if (and (!= (.owner k) 0) (not (site/open? (.site i))))
           (leave! k pc)
           (build/give! b done (build/x build/VALUE (operate! k i))))
       (build/at! b done)
@@ -221,7 +221,7 @@
             (for [j (range 0 w)] (push! (mut x) (get (.numbers k) (+ (* pc w) j))))
             (cond (= o ir/CONSTANT) (if (heap/number? (.word i)) (set-bit! (mut x) (.to i)) (unset! (mut x) (.to i)))
                   (= o ir/MOVE) (if (bit? x (.a i)) (set-bit! (mut x) (.to i)) (unset! (mut x) (.to i)))
-                  (= o ir/OPERATE) (if (number (.a i) (.site i)) (set-bit! (mut x) (.to i)) (unset! (mut x) (.to i)))
+                  (= o ir/OPERATE) (if (and (not (site/open? (.site i))) (number (.a i) (.site i))) (set-bit! (mut x) (.to i)) (unset! (mut x) (.to i)))
                   :else (do))
             (for [to (targets i pc)]
               (when (and (>= to first) (<= to last))
@@ -348,7 +348,7 @@
         maps (code/mapping! (.maker c) f level)
         (mut sites) (ArrayList::new [i64] heap)
         (mut chains) (ArrayList::new [(ArrayList i64)] heap)
-        (mut builder) (build/Builder :plain false :gave 0 :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps
+        (mut builder) (build/Builder :plain false :gave 0 :unseen false :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps
                                      :now -1 :sites (p/cast (ptr (ArrayList i64)) (mut sites)) :gives (build/no-gives) :calls 0 :made (.made c)
                                      :inline (fnptr-of inline) :context (p/cast (ptr i8) 0) :chain (build/no-chain)
                                      :chains (p/cast (ptr (ArrayList (ArrayList i64))) (mut chains)))

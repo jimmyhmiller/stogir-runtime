@@ -51,7 +51,9 @@
                     (plain bool)
                     ; Where only numbers were read by the operation that is built, the address of the word that says so
                     ; (engine/site.coil `gave-at`), or else 0.
-                    (gave i64)])
+                    (gave i64)
+                    ; Whether the case that is built was never done here: then it is left for `missed` once it fits.
+                    (unseen bool)])
 (const NONE -1)
 (defn no-inline :cc (cc/NativeCc::C) [(b (ptr Builder)) (context (ptr i8)) (code i64) (args (ptr X)) (count i64)] (-> X) (x NONE (: 0 u32)))
 (defn no-chain [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
@@ -328,6 +330,10 @@
   (let [k (give-of b to) g (get (.gives b) k) given (as-met b a (.as g))]
     (set! (field b gives) k (Give :to to :count (+ (.count g) 1) :x a :as (.as g)))
     (let [(mut v) (.v given)] (cir/br-args! (.f b) to (slice::new (p/cast (ptr u32) (mut v)) 1)))))
+;;; What a case gives (`give!`); but one that was never done here gives nothing.
+(defn given! [(b (ptr Builder)) (to u32) (a X)] (-> void) (if (.unseen b) (unreached! b) (give! b to a)))
+;;; Code never comes to here.
+(defn unreached! [(b (ptr Builder))] (-> void) (cir/unreachable! (.f b)))
 ;;; To `to` from here, always; what is built after this is never run.
 (defn leave! [(b (ptr Builder)) (to u32)] (-> void)
   (cir/br! (.f b) to)

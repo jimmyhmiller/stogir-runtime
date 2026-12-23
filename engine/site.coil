@@ -12,8 +12,8 @@
 ;;; before it: those after the first are among the found words. Of keys with which the case does not
 ;;; fit, that word is minus how many there were by then, and only the words till then are there. A full site remembers nothing more. After the entries, a word of
 ;;; which cases were done there, a bit each, so that better code is made of those alone, one of
-;;; how often better code left the place to the runtime, and one of what those cases gave that give what
-;;; they read (cases.coil `reads?`): NUMBERS, OTHERS, or both.
+;;; how often better code left the place to the runtime, one of what those cases gave that give what
+;;; they read (cases.coil `reads?`): NUMBERS, OTHERS, or both; and two for `open?`.
 (module stogir-runtime.engine.site)
 (import "coil.primitive" :as p)
 (import "stogir-runtime.engine.heap" :as heap)
@@ -37,11 +37,13 @@
     (.all s)))
 
 (defn site! [] (-> (ptr i64))
-  (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 4 (* ENTRIES WIDTH)))))]
+  (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 6 (* ENTRIES WIDTH)))))]
     (store! at 0)
     (store! (taken-at at) 0)
     (store! (p/index (taken-at at) 1) 0)
     (store! (p/index (taken-at at) 2) 0)
+    (store! (p/index (taken-at at) 3) 0)
+    (store! (p/index (taken-at at) 4) -1)
     (all)
     (let [s (field the-sites cell)] (push! (field s all) at))
     at))
@@ -54,7 +56,14 @@
 ;;; Better code met here what it was not made for, or left what it had to the runtime. A place where
 ;;; that is so often is to have what the runtime does whole (`plain?`).
 (const OFTEN 24)
-(defn missed! [(site (ptr i64))] (-> void) (when (not (none? site)) (let [at (p/index (taken-at site) 1)] (store! at (+ (load at) 1)))))
+;;; `made`: how many times the code that missed had been made again.
+(defn missed! [(site (ptr i64)) (made i64)] (-> void)
+  (when (not (none? site))
+    (let [at (taken-at site)]
+      (store! (p/index at 1) (+ (load (p/index at 1)) 1))
+      (when (!= (load (p/index at 4)) made)
+        (store! (p/index at 4) made)
+        (store! (p/index at 3) (+ (load (p/index at 3)) 1))))))
 (defn plain? [(site (ptr i64))] (-> bool) (and (not (none? site)) (>= (load (p/index (taken-at site) 1)) OFTEN)))
 ;;; What was read here was a number, or was not. Better code takes one for granted where there was nothing
 ;;; else (`only-numbers?`), and says so here where it then meets something else.
@@ -64,15 +73,22 @@
 (defn gave! [(site (ptr i64)) (v i64)] (-> i64)
   (when (not (none? site)) (let [at (gave-at site)] (store! at (| (load at) (if (heap/number? v) NUMBERS OTHERS)))))
   v)
-(defn only-numbers? [(site (ptr i64))] (-> bool) (and (not (none? site)) (= (load (gave-at site)) NUMBERS)))
+(defn only-numbers? [(site (ptr i64))] (-> bool) (and (not (or (none? site) (open? site))) (= (load (gave-at site)) NUMBERS)))
 ;;; Case `case` was done here. Of more than there are bits for, all are as done.
 (defn taken! [(site (ptr i64)) (case i64)] (-> void)
   (when (not (none? site))
     (let [at (taken-at site)] (store! at (| (load at) (if (< case 63) (<< 1 case) -1))))))
+;;; Whether better code goes on to miss here each time it is made again: there it is to have all cases,
+;;; seen or not, to take nothing for granted of what is given, and never to leave.
+(const TIMES 4)
+(defn open? [(site (ptr i64))] (-> bool) (and (not (none? site)) (>= (load (p/index (taken-at site) 3)) TIMES)))
+;;; Whether case `case` was ever done here, as far as is known; or is to be had as if it was.
+(defn seen? [(site (ptr i64)) (case i64)] (-> bool)
+  (or (or (none? site) (open? site)) (!= (& (load (taken-at site)) (if (< case 63) (<< 1 case) -1)) 0)))
 ;;; Of `cases`, how many better code is to have: up to the last that was done here, or all where
 ;;; nothing is remembered.
 (defn last-taken [(site (ptr i64)) (cases i64)] (-> i64)
-  (if (none? site) cases
+  (if (or (none? site) (open? site)) cases
       (let [(mut n) 0 taken (load (taken-at site))]
         (for [k (range 0 cases)] (when (!= (& taken (if (< k 63) (<< 1 k) -1)) 0) (set! n (+ k 1))))
         n)))

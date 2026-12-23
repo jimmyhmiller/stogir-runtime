@@ -40,10 +40,12 @@
 (const COMPILED 2)
 (const WARM 2)
 (const HOT 200)
-;;; Better code that does in the runtime what it was not made for MISSES times is made again, from
-;;; what the sites know by then; at most REMADE times, after which what it misses stays missed.
+;;; Better code that leaves for what it was not made for MISSES times is made again, from what the
+;;; sites know by then; and then after twice as many each time, so that making code again is never most
+;;; of what is done, and code is never left with what it goes on missing: a place that does that often
+;;; has the runtime do it instead (engine/site.coil `open?`).
 (const MISSES 64)
-(const REMADE 4)
+(defn misses-most [(c (ptr Compiled))] (-> i64) (<< MISSES (min (.remade c) 32)))
 
 ;;; `depth`: how many functions are entered and not returned from; at most `limit`, unless that is 0.
 ;;; `words`: values that are given (to a function, a native one or an operation), one after another, of
@@ -157,12 +159,12 @@
   (frames/from! record)
   (let [c (code-of word) p (program)]
     (compile/unwanted! words (.places (.function c)) wanted)
-    (site/missed! (.site (get (.code (.function c)) at)))
+    (site/missed! (.site (get (.code (.function c)) at)) (.remade (code-of blame)))
     (if (< loop 0) (missed! p (code-of blame)) (missed-loop! (code-of blame) loop))
     (let [r (as-bytecode! p c word words at true)] (frames/back!) r)))
 (defn missed! [(p (ptr Program)) (c (ptr Compiled))] (-> void)
   (set! (.misses c) (+ (.misses c) 1))
-  (when (and (> (.misses c) MISSES) (< (.remade c) REMADE) (= (.level c) compile/BETTER))
+  (when (and (> (.misses c) (misses-most c)) (= (.level c) compile/BETTER))
     (set! (.misses c) 0)
     (set! (.remade c) (+ (.remade c) 1))
     (set! (.level c) -1)
@@ -229,7 +231,7 @@
               (set! (.left p) -1)
               (if (< left 0)
                   (do (set! r v) (set! going false))
-                  (do (when (and (>= left at) (<= left until)) (site/missed! (.site (get (.code (.function c)) left))) (missed-loop! c at))
+                  (do (when (and (>= left at) (<= left until)) (site/missed! (.site (get (.code (.function c)) left)) (.remade c)) (missed-loop! c at))
                       (compile/unwanted! places (.places (.function c)) (p/cast (ptr u64) (.wanted p)))
                       (frames/interpreted! activation)
                       (set! r (interpret/run (.format p) (field c chunk) places activation hot left))))))))
@@ -239,7 +241,7 @@
 ;;; that comes often, it is made again the next time.
 (defn missed-loop! [(c (ptr Compiled)) (at i64)] (-> void)
   (set! (.misses c) (+ (.misses c) 1))
-  (when (and (> (.misses c) MISSES) (< (.remade c) REMADE))
+  (when (> (.misses c) (misses-most c))
     (set! (.misses c) 0)
     (set! (.remade c) (+ (.remade c) 1))
     (let [(mut kept) (ArrayList::new [Entered] (malloc-allocator))]

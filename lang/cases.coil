@@ -290,6 +290,8 @@
               (if refused
                   (do (push-str! (mut out) " (build/leave! b missed)") (set! given-up true))
                   (format! (mut out) " (build/need! b {} otherwise)" test))))))
+    ; A case that was never done here is only told from the others.
+    (push-str! (mut out) " (if (.unseen b) (do (build/leave! b missed) (build/word-of b heap/ABSENT))")
     ; What the guards found out holds; only the body may leave some to the runtime.
     (set! (.partial s) (p/cast (ptr bool) (mut partial)))
     (let [(mut tried) (run/copy s) x (if given-up (run/made "" (Type::Nothing)) (run/made! (mut tried) body))]
@@ -315,6 +317,7 @@
                   (do (format! (mut out) " (if (.plain b) {}" (body-call! (mut to) m o k)) (format! (mut out) " {})" whole))
                   (format! (mut out) " {}" whole))))
         :else (format! (mut out) " {}" (body-call! (mut to) m o k))))
+    (push-str! (mut out) ")")
     (for [_ (range 0 open)] (push-str! (mut out) ")"))
     (push-str! (mut out) "))\n")
     (push-str! (mut (.text to)) (finish! (mut out)))))
@@ -408,25 +411,28 @@
 ;;; An operation in compiled code: its cases in turn, up to the last that the site has seen done
 ;;; (one before it has to be tried, for whether that fits), each keyed one once for each entry of the
 ;;; site that is of it, with its operands, and what it gives. Where a key is none of the site's, or no
-;;; case so far fits, to `missed`.
+;;; case so far fits, to `missed`; and so where one fits that was never done there: only its guards are
+;;; built, so what is known before the operation is still known after it.
 (const BUILD-OPERATION "(defn build-operation [(b (ptr build/Builder)) (operation i64) (x (slice build/X)) (site (ptr i64)) (missed u32)] (-> build/X)
-  (let [done (build/meeting-as! b (kind-of-cases operation (site/last-taken site (get CASES operation)) (!= (.gave b) 0)))]
+  (let [done (build/meeting-as! b (kind-of-cases operation site (!= (.gave b) 0)))]
     (for [k (range 0 (site/last-taken site (get CASES operation)))]
-      (let [otherwise (build/cold! b)]
+      ; A later case is as likely as this one: only where there is none is the way on not to be expected.
+      (let [otherwise (if (= k (- (site/last-taken site (get CASES operation)) 1)) (build/cold! b) (build/block! b))]
+        (set! (.unseen b) (not (site/seen? site k)))
         (if (keyed? operation k)
             (let [(mut entries) 0]
               (for [j (range 0 (site/entries site))] (when (= (site/case-of (site/entry site j)) k) (set! entries (+ entries 1))))
               (if (= entries 0)
-                  (build/give! b done (build-case b operation k x (site/none) otherwise missed))
+                  (build/given! b done (build-case b operation k x (site/none) otherwise missed))
                   (let [(mut seen) 0]
                     (for [j (range 0 (site/entries site))]
                       (let [e (site/entry site j)]
                         (when (= (site/case-of e) k)
                           (set! seen (+ seen 1))
-                          (let [next (if (= seen entries) missed (build/cold! b))]
-                            (build/give! b done (build-case b operation k x e otherwise next))
+                          (let [next (if (= seen entries) missed (build/block! b))]
+                            (build/given! b done (build-case b operation k x e otherwise next))
                             (when (!= next missed) (build/at! b next)))))))))
-            (build/give! b done (build-case b operation k x (site/none) otherwise missed)))
+            (build/given! b done (build-case b operation k x (site/none) otherwise missed)))
         (build/at! b otherwise)))
     ; No case fits: the operation is an error, which the runtime says.
     (build/leave! b missed)
@@ -523,15 +529,15 @@
   (collect/maybe! given)
   (frames/back!)
   given)
-;;; What the first `n` cases of the operation give, all of them, wherever they give anything: a number
+;;; What the cases of the operation better code has at the site give, all of them, wherever they give anything: a number
 ;;; (build/FLOAT), a truth, or else any value.
 (const NOTHING -1)
 ;;; `numbers`: whether what cases read is a number, where they give that (READ).
 (const READ -4)
-(defn kind-of-cases [(operation i64) (n i64) (numbers bool)] (-> i64)
+(defn kind-of-cases [(operation i64) (site (ptr i64)) (numbers bool)] (-> i64)
   (let [(mut all) NOTHING]
-    (for [k (range 0 n)]
-      (let [given (gives-kind operation k) g (if (= given READ) (if numbers build/FLOAT build/VALUE) given)]
+    (for [k (range 0 (site/last-taken site (get CASES operation)))]
+      (let [given (if (site/seen? site k) (gives-kind operation k) NOTHING) g (if (= given READ) (if numbers build/FLOAT build/VALUE) given)]
         (cond (= g NOTHING) (do)
               (= all NOTHING) (set! all g)
               (!= all g) (set! all build/VALUE)
@@ -539,12 +545,12 @@
     (if (= all NOTHING) build/VALUE all)))
 ;;; Whether better code of the operation, as the site has it, gives a number wherever it gives anything.
 (defn number-of :cc (cc/NativeCc::C) [(operation i64) (site (ptr i64))] (-> bool)
-  (= (kind-of-cases operation (site/last-taken site (get CASES operation)) (site/only-numbers? site)) build/FLOAT))
+  (= (kind-of-cases operation site (site/only-numbers? site)) build/FLOAT))
 ;;; What all the cases better code has of the operation find out of operand `j`, of those that go on.
 (defn proves-of :cc (cc/NativeCc::C) [(operation i64) (site (ptr i64)) (j i64)] (-> i64)
   (let [(mut all) NOTHING]
     (for [k (range 0 (site/last-taken site (get CASES operation)))]
-      (when (!= (gives-kind operation k) NOTHING)
+      (when (and (site/seen? site k) (!= (gives-kind operation k) NOTHING))
         (let [p (proof operation k j)]
           (cond (= all NOTHING) (set! all p)
                 (!= all p) (set! all build/UNKNOWN)
