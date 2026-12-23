@@ -76,14 +76,24 @@
 (defstruct Compile [(b (ptr build/Builder)) (c (ptr Compiler)) (f ir/Function) (places (ArrayList u32)) (blocks (ArrayList u32)) (level i64)
                     (owner i64) (words u32) (live (ArrayList u64)) (width i64) (until i64)
                     (known (ArrayList build/X)) (knows (ArrayList bool)) (since (ArrayList i64)) (preds (ArrayList i64))
-                    (numbers (ArrayList u64)) (pc i64)])
+                    (numbers (ArrayList u64)) (pc i64) (kinds (ArrayList i64)) (copies (ArrayList i64))])
 ;;; Whether operand `j` of operation `operation` is fixed: a word in the instruction.
 (defn fixed? [(k (ptr Compile)) (operation i64) (j i64)] (-> bool) (let [is (.fixed (.language (.c k)))] (is operation j)))
 (defn use [(k (ptr Compile)) (place i64)] (-> u32) (cir/use-var! (.f (.b k)) (get (.places k) place)))
 (defn def! [(k (ptr Compile)) (place i64) (v u32)] (-> void)
   (cir-maps/track! (.maps (.b k)) v VALUE)
   (cir/def-var! (.f (.b k)) (get (.places k) place) v)
-  (set! (field k knows) place false))
+  (set! (field k knows) place false)
+  (set! (field k kinds) place build/UNKNOWN)
+  ; It is nobody's copy now, and what was a copy of it holds what it held.
+  (set! (field k copies) place -1)
+  (for [q (range 0 (len (.copies k)))] (when (= (get (.copies k) q) place) (set! (field k copies) q -1))))
+;;; `to` holds what `from` holds, on the straight way on (`forget!`), till either is given another value.
+(defn copied! [(k (ptr Compile)) (to i64) (from i64)] (-> void)
+  (when (!= to from)
+    (let [c (get (.copies k) from) root (if (>= c 0) c from)]
+      (set! (field k copies) to root)
+      (set! (field k kinds) to (get (.kinds k) root)))))
 ;;; What a place holds, as it was made where that is known on the way here: a number stays one, and
 ;;; a truth one, so what tests it is not made; and as a value where it is not. An object stays a
 ;;; value, which the collector sees where it may run. What is made from a value the collector sees
@@ -99,8 +109,27 @@
 (defn use-x [(k (ptr Compile)) (place i64)] (-> build/X)
   (cond (and (get (.knows k) place) (or (.fixed (get (.known k) place)) (= (get (.since k) place) (.calls (.b k))))) (get (.known k) place)
         (number? k (.pc k) place) (build/as-number (.b k) (build/x build/VALUE (use k place)))
-        :else (build/x build/VALUE (use k place))))
-(defn forget! [(k (ptr Compile))] (-> void) (for [i (range 0 (len (.knows k)))] (set! (field k knows) i false)))
+        :else (build/object-x (use k place) (get (.kinds k) place))))
+(defn forget! [(k (ptr Compile))] (-> void)
+  (for [i (range 0 (len (.knows k)))] (set! (field k knows) i false))
+  (for [i (range 0 (len (.kinds k)))] (set! (field k kinds) i build/UNKNOWN))
+  (for [i (range 0 (len (.copies k)))] (set! (field k copies) i -1)))
+;;; The kind of object each place holds, where the cases of an operation found it out: as no object
+;;; is ever of another kind, it is known till the place is given another value, on the straight way
+;;; on from there (`forget!`). Only where a case the code was not made for leaves, may it go on.
+(defn found-kinds! [(k (ptr Compile)) (i ir/Instruction)] (-> void)
+  (when (!= (.owner k) 0)
+    (let [proves (.proves (.language (.c k)))]
+      (for [j (range 0 (len (.args i)))]
+        (when (not (fixed? k (.a i) j))
+          (let [p (proves (.a i) (.site i) j)]
+            (when (>= p 0)
+              (let [place (get (.args i) j) c (get (.copies k) place)]
+                (set! (field k kinds) place p)
+                (when (>= c 0)
+                  ; What it is a copy of, and the other copies of that, are of the kind too.
+                  (set! (field k kinds) c p)
+                  (for [q (range 0 (len (.copies k)))] (when (= (get (.copies k) q) c) (set! (field k kinds) q p))))))))))))
 
 ;;; Operation `i` in the runtime: its operands in words on the stack.
 (defn operate! [(k (ptr Compile)) (i ir/Instruction)] (-> u32)
@@ -127,6 +156,7 @@
           (build/give! b done (build/x build/VALUE (operate! k i))))
       (build/at! b done)
       (free! (mut x))
+      (found-kinds! k i)
       (build/met b done))))
 
 ;;; Whether the instruction after it is next.
@@ -134,7 +164,7 @@
   (let [b (.b k) f (.f b) i (get (.code (.f k)) pc) o (.op i)]
     (cond
       (= o ir/CONSTANT) (def-x! k (.to i) (build/word-of b (.word i)))
-      (= o ir/MOVE) (def-x! k (.to i) (use-x k (.a i)))
+      (= o ir/MOVE) (do (def-x! k (.to i) (use-x k (.a i))) (copied! k (.to i) (.a i)))
       (= o ir/OPERATE) (if (= (.level k) BETTER) (def-x! k (.to i) (cases! k pc i)) (def! k (.to i) (operate! k i)))
       (= o ir/BRANCH)
         (let [truth (.build-truth (.language (.c k))) t (truth b (use-x k (.a i)))]
@@ -290,7 +320,7 @@
         (mut k) (Compile :b (p/cast (ptr build/Builder) (mut builder)) :c c :f g :places (ArrayList::new [u32] heap)
                          :blocks (ArrayList::new [u32] heap) :level level :owner owner :words (: 0 u32)
                          :live (ArrayList::new [u64] heap) :width (/ (+ (.places g) 63) 64) :until until
-                         :known (ArrayList::new [build/X] heap) :knows (ArrayList::new [bool] heap) :since (ArrayList::new [i64] heap) :numbers (ArrayList::new [u64] heap) :pc 0 :preds (ArrayList::new [i64] heap))
+                         :known (ArrayList::new [build/X] heap) :knows (ArrayList::new [bool] heap) :since (ArrayList::new [i64] heap) :numbers (ArrayList::new [u64] heap) :pc 0 :preds (ArrayList::new [i64] heap) :kinds (ArrayList::new [i64] heap) :copies (ArrayList::new [i64] heap))
         kp (p/cast (ptr Compile) (mut k))]
     (cir/reset! f (.name g))
     (build/at! (.b k) (build/block! (.b k)))
@@ -300,6 +330,8 @@
         (push! (mut (.places k)) (cir/new-var! f cop/T-I64))
         (push! (mut (.known k)) (build/x build/VALUE (: 0 u32)))
         (push! (mut (.knows k)) false)
+        (push! (mut (.kinds k)) build/UNKNOWN)
+        (push! (mut (.copies k)) -1)
         (push! (mut (.since k)) 0)
         (def! kp place (if (or (< place (.params g)) (!= entry 0)) (cir/load-mem! f cop/T-I64 words (* 8 place) 8 false) (cir/iconst! f heap/ABSENT)))))
     (when (or (< entry 0) (>= entry (ir/here g))) (panic "{} is entered at {}, and has {} instructions" (.name g) entry (ir/here g)))

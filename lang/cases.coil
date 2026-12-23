@@ -20,8 +20,28 @@
 ;;; Which bodies are functions of the runtime: their names, by the number compiled code calls them by.
 ;;; `counts`: how many words each function compiled code calls is given, besides where it is called from.
 ;;; `kinds`: of the cases that, built, give a number or a truth wherever they give anything, which.
-(defstruct Out [(text StringBuilder) (called (ArrayList String)) (counts (ArrayList i64)) (kinds StringBuilder)])
-(defn out [] (-> Out) (Out :text (StringBuilder::new (expansion-allocator)) :called (list [String]) :counts (list [i64]) :kinds (StringBuilder::new (expansion-allocator))))
+;;; `proofs`: of each case, what its guards find out of its operands.
+(defstruct Out [(text StringBuilder) (called (ArrayList String)) (counts (ArrayList i64)) (kinds StringBuilder) (proofs StringBuilder)])
+(defn out [] (-> Out) (Out :text (StringBuilder::new (expansion-allocator)) :called (list [String]) :counts (list [i64]) :kinds (StringBuilder::new (expansion-allocator)) :proofs (StringBuilder::new (expansion-allocator))))
+;;; What the guards of case `k` find out of the operands, where all of them hold: that one is a number,
+;;; or an object of a kind. A guard of a name that the case has given another meaning first says
+;;; nothing of the operand.
+(defn proofs! [(to (mut Out)) (m (ptr Model)) (o Operation) (k i64)] (-> void)
+  (let [c (get (.cases o) k) guards (tree/child c 0) (mut named) (list [String])]
+    (for [i (range 0 (tree/count-of guards))]
+      (let [g (tree/child guards i)]
+        (if (tree/tag? g "is")
+            (let [name (tree/text (tree/child g 0)) type (model/type-of (load m) (tree/child g 1)) (mut seen) false]
+              (for [n named] (when (= n name) (set! seen true)))
+              (for [j (range 0 (len (.params o)))]
+                (let [p (get (.params o) j)]
+                  (when (and (not seen) (and (not (.rest p)) (= (.name p) name)))
+                    (match type
+                      (Type::Float [] (format! (mut (.proofs to)) " (and (= operation operation-{}) (= k {}) (= j {})) build/NUMBER" (.name o) k j))
+                      (Type::Object [n] (format! (mut (.proofs to)) " (and (= operation operation-{}) (= k {}) (= j {})) {}" (.name o) k j n))
+                      (_ (do)))))))
+            (when (or (tree/tag? g "known") (tree/tag? g "per"))
+              (push! (mut named) (tree/name-of g))))))))
 
 (defn declared [(m (ptr Model)) (o Operation) (way String)] (-> Scope)
   (let [(mut s) (run/scope m (Type::Any))]
@@ -247,6 +267,7 @@
                   (do (push-str! (mut out) " (build/leave! b missed)") (set! given-up true))
                   (format! (mut out) " (build/need! b {} otherwise)" test))))))
     (let [(mut tried) (run/copy s) x (if given-up (run/made "" (Type::Nothing)) (run/made! (mut tried) body))]
+      (proofs! (mut to) m o k)
       ; Where it gives up, or the error is the runtime's, it gives nothing. Done by the runtime, what it
       ; gives is still of its type (engine/build.coil `as-met`).
       (format! (mut (.kinds to)) " (and (= operation operation-{}) (= k {})) {}" (.name o) k
@@ -386,6 +407,7 @@
     (push-str! (mut (.text to)) "\n    :else (panic \"there is no operation {}\" operation)))\n")
     (push-str! (mut (.text to)) BUILD-OPERATION)
     (format! (mut (.text to)) "(defn gives-kind [(operation i64) (k i64)] (-> i64) (cond{} :else build/VALUE))\n" (finish! (mut (.kinds to))))
+    (format! (mut (.text to)) "(defn proof [(operation i64) (k i64) (j i64)] (-> i64) (cond{} :else build/UNKNOWN))\n" (finish! (mut (.proofs to))))
     (truth! (mut to) m)
     (format! (mut (.text to)) "(const CALLED {})\n(defn called [(i i64)] (-> (ptr i8))\n  (cond" (len (.called to)))
     (for [i (range 0 (len (.called to)))] (format! (mut (.text to)) " (= i {}) (p/cast (ptr i8) (fnptr-of {}))" i (get (.called to) i)))
@@ -427,10 +449,20 @@
 ;;; Whether better code of the operation, as the site has it, gives a number wherever it gives anything.
 (defn number-of :cc (cc/NativeCc::C) [(operation i64) (site (ptr i64))] (-> bool)
   (= (kind-of-cases operation (site/last-taken site (get CASES operation))) build/FLOAT))
+;;; What all the cases better code has of the operation find out of operand `j`, of those that go on.
+(defn proves-of :cc (cc/NativeCc::C) [(operation i64) (site (ptr i64)) (j i64)] (-> i64)
+  (let [(mut all) NOTHING]
+    (for [k (range 0 (site/last-taken site (get CASES operation)))]
+      (when (!= (gives-kind operation k) NOTHING)
+        (let [p (proof operation k j)]
+          (cond (= all NOTHING) (set! all p)
+                (!= all p) (set! all build/UNKNOWN)
+                :else (do)))))
+    (if (= all NOTHING) build/UNKNOWN all)))
 (defn language [] (-> language/Language)
   (language/Language :operate (fnptr-of operate) :build-operation (fnptr-of build-operation-of) :build-truth (fnptr-of build-truth)
     :operations OPERATIONS :operands (fnptr-of operands-of) :fixed (fnptr-of fixed-of) :calls CALLED :called (fnptr-of called-of) :counts (fnptr-of counts-of) :release (fnptr-of release)
-    :number (fnptr-of number-of) :whole (fnptr-of whole-of) :rest (fnptr-of rest-of) :truth (fnptr-of truth-of)
+    :number (fnptr-of number-of) :proves (fnptr-of proves-of) :whole (fnptr-of whole-of) :rest (fnptr-of rest-of) :truth (fnptr-of truth-of)
     :yes YES :no NO))
 ")
 ;;; Whether a value is true, as the language's `truth` says, in compiled code.

@@ -12,6 +12,9 @@
    (build-operation (fnptr (cc/NativeCc::C) [(ptr build/Builder) i64 (ptr build/X) i64 (ptr i64) u32] build/X))
    ; Whether what that makes gives a number wherever it gives anything, for what the site remembers.
    (number (fnptr (cc/NativeCc::C) [i64 (ptr i64)] bool))
+   ; What it finds out of operand `j` where it goes on, as the site has it: a number (build/NUMBER),
+   ; an object of a kind (its number), or nothing (build/UNKNOWN).
+   (proves (fnptr (cc/NativeCc::C) [i64 (ptr i64) i64] i64))
    ; Whether a value is what the language takes for true: at once, and in compiled code.
    (truth (fnptr (cc/NativeCc::C) [i64] bool))
    (build-truth (fnptr (cc/NativeCc::C) [(ptr build/Builder) build/X] build/X))

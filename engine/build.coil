@@ -25,10 +25,18 @@
 ;;; A value, `v`; or a place in memory, `offset` from `v`, that holds what `kind` says. `memory` is
 ;;; which memory that is: a place of one is never one of another, so the compile keeps what it
 ;;; read of the one while others are written.
-;;; `fixed`: it is `word`, known as the code is made, so what is asked of it is answered then.
-(defstruct X [(kind i64) (v u32) (offset i64) (memory i64) (fixed bool) (word i64)])
-(defn x [(kind i64) (v u32)] (-> X) (X :kind kind :v v :offset 0 :memory 0 :fixed false :word 0))
-(defn fixed [(kind i64) (v u32) (word i64)] (-> X) (X :kind kind :v v :offset 0 :memory 0 :fixed true :word word))
+;;; `fixed`: it is `word`, known as the code is made, so what is asked of it is answered then. `of`: of
+;;; a value, the kind of object it is known to be, or UNKNOWN.
+(defstruct X [(kind i64) (v u32) (offset i64) (memory i64) (fixed bool) (word i64) (of i64)])
+(defn x [(kind i64) (v u32)] (-> X) (X :kind kind :v v :offset 0 :memory 0 :fixed false :word 0 :of UNKNOWN))
+(defn fixed [(kind i64) (v u32) (word i64)] (-> X) (X :kind kind :v v :offset 0 :memory 0 :fixed true :word word :of UNKNOWN))
+;;; A value known to be an object of kind `of`.
+(defn object-x [(v u32) (of i64)] (-> X) (X :kind VALUE :v v :offset 0 :memory 0 :fixed false :word 0 :of of))
+;;; What a guard finds out of a value (engine/language.coil `proves`): it is an object of a kind (the
+;;; kind's number), or a number, or nothing is found out.
+(const UNKNOWN -1)
+(const NUMBER -2)
+(defn of-kind? [(a X)] (-> bool) (and (= (.kind a) VALUE) (>= (.of a) 0)))
 (defstruct Builder [(f (ptr cir/Func)) (runtime (ptr u32)) (yes i64) (no i64) (maps (ptr cir-maps/Maps)) (now i64) (sites (ptr (ArrayList i64)))
                     (gives (ArrayList Give)) (calls i64) (made Made)])
 ;;; The functions of the heap that compiled code calls with no frame, which never collect, and the
@@ -103,11 +111,13 @@
   (cond (= (.kind a) FLOAT) (truth b true)
         (or (= (.kind a) TRUTH) (= (.kind a) REFERENCE)) (truth b false)
         (and (= (.kind a) VALUE) (.fixed a)) (truth b (!= (& (.word a) heap/TAGS) heap/TAGS))
+        (of-kind? a) (truth b false)
         :else (compare b cir/P-NE (op b cop/OP-AND (.v a) (const! b heap/TAGS)) (const! b heap/TAGS))))
 (defn object? [(b (ptr Builder)) (a X)] (-> X)
   (cond (= (.kind a) REFERENCE) (truth b true)
         (or (= (.kind a) TRUTH) (= (.kind a) FLOAT)) (truth b false)
         (and (= (.kind a) VALUE) (.fixed a)) (truth b (fixed-object? a))
+        (of-kind? a) (truth b true)
         :else (compare b cir/P-EQ (op b cop/OP-AND (.v a) (const! b heap/OBJECT)) (const! b heap/OBJECT))))
 (defn object [(b (ptr Builder)) (a X)] (-> X)
   (if (= (.kind a) REFERENCE) a (x REFERENCE (op b cop/OP-SUB (bits-of b a) (const! b heap/OBJECT)))))
@@ -129,6 +139,7 @@
     (= (.kind a) REFERENCE) (compare b cir/P-EQ (cir/load-mem! (.f b) cop/T-I64 (.v a) 0 4 true) (const! b kind))
     (or (= (.kind a) TRUTH) (= (.kind a) FLOAT)) (truth b false)
     (and (= (.kind a) VALUE) (.fixed a) (not (fixed-object? a))) (truth b false)
+    (of-kind? a) (truth b (= (.of a) kind))
     :else
       (let [is-object (object? b a)
             ; Of what is no object, a kind that no object has is read instead.
@@ -148,7 +159,7 @@
   (cond (= (.kind a) FLOAT) (truth b false)
         (and (= (.kind a) VALUE) (.fixed a)) (truth b (= (.word a) what))
         (= (.kind a) TRUTH) (cond (= what (.yes b)) a (= what (.no b)) (no? b a) :else (truth b false))
-        (and (= (.kind a) REFERENCE) (!= (& what heap/OBJECT) heap/OBJECT)) (truth b false)
+        (and (or (= (.kind a) REFERENCE) (of-kind? a)) (!= (& what heap/OBJECT) heap/OBJECT)) (truth b false)
         :else (compare b cir/P-EQ (bits-of b a) (const! b what))))
 (defn equal? [(b (ptr Builder)) (a X) (c X)] (-> X)
   (let [numbers (op b cop/OP-AND (.v (number? b a)) (.v (number? b c)))
@@ -160,7 +171,7 @@
 (defn memory-of [(number i64)] (-> i64) (+ 1 (% number 15)))
 ;;; Field `number` of all there are, whose first word is the `at`th of the object.
 (defn word [(b (ptr Builder)) (o X) (at i64) (number i64) (kind i64)] (-> X)
-  (X :kind kind :v (.v o) :offset (+ heap/HEADER (* 8 at)) :memory (memory-of number) :fixed false :word 0))
+  (X :kind kind :v (.v o) :offset (+ heap/HEADER (* 8 at)) :memory (memory-of number) :fixed false :word 0 :of UNKNOWN))
 (defn load-word [(b (ptr Builder)) (type i64) (from u32) (offset i64) (memory i64)] (-> u32)
   (let [v (cir/load-mem! (.f b) type from offset 8 false)] (cir/keeps! (.f b) v memory) v))
 ;;; A pair stays a place: whoever wants one of its words loads that.
@@ -176,8 +187,8 @@
 ;;; What is in a buffer is a memory besides that of the field the buffer is in.
 (defn slot [(b (ptr Builder)) (pair X) (i X)] (-> X)
   (let [at (load-word b cop/T-I64 (.v pair) (.offset pair) (.memory pair))]
-    (X :kind VALUE :v (op b cop/OP-ADD at (op b cop/OP-SHL (.v i) (const! b 3))) :offset 0 :memory (memory-of (+ (.memory pair) 7)) :fixed false :word 0)))
-(defn as-references [(b (ptr Builder)) (place X)] (-> X) (X :kind REFERENCE :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0))
+    (X :kind VALUE :v (op b cop/OP-ADD at (op b cop/OP-SHL (.v i) (const! b 3))) :offset 0 :memory (memory-of (+ (.memory pair) 7)) :fixed false :word 0 :of UNKNOWN)))
+(defn as-references [(b (ptr Builder)) (place X)] (-> X) (X :kind REFERENCE :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0 :of UNKNOWN))
 
 ;;; ---- ways -----------------------------------------------------------------------------------------------
 (defn block! [(b (ptr Builder))] (-> u32) (cir/new-block! (.f b)))

@@ -1,0 +1,18 @@
+// What better code knows of the kind of object a variable holds, from a field read of a copy of it,
+// is forgotten when the variable is given something else.
+class P { init(x) { this.x = x; } }
+class Q { init(x) { this.x = x; } }
+var sum = 0;
+for (var i = 0; i < 1000; i = i + 1) {
+  var a = P(i);
+  var t = a;
+  sum = sum + a.x + t.x;
+  if (i > 990) a = Q(1); else a = P(2);
+  sum = sum + a.x + t.x;
+  var c = a;
+  a = t;
+  sum = sum + c.x + a.x;
+}
+print sum; // expect: 2.00198e+06
+var b = P(1);
+for (var i = 0; i < 500; i = i + 1) { if (i == 499) b = "text"; sum = sum + b.x; } // expect runtime error: Only instances have properties.
