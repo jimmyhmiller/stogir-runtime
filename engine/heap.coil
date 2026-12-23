@@ -76,6 +76,10 @@
 (defn object [(v i64)] (-> (ptr Object)) (p/cast (ptr Object) (- v OBJECT)))
 (defn value [(o (ptr Object))] (-> i64) (| (p/cast i64 o) OBJECT))
 (defn kind? [(v i64) (kind i64)] (-> bool) (and (object? v) (= (cast i64 (.kind (object v))) kind)))
+;;; The same of a kind and those that are one of it, which are numbered from it to `last`.
+(defn one-of? [(v i64) (kind i64) (last i64)] (-> bool) (and (object? v) (of? (object v) kind last)))
+(defn of? [(o (ptr Object)) (kind i64) (last i64)] (-> bool)
+  (and (!= (p/cast i64 o) 0) (let [k (cast i64 (.kind o))] (and (>= k kind) (<= k last)))))
 (defn no-object [] (-> (ptr Object)) (p/cast (ptr Object) 0))
 ;;; The object a value is, or none where it is no object.
 (defn object-or-none [(v i64)] (-> (ptr Object)) (if (object? v) (object v) (no-object)))
@@ -85,8 +89,8 @@
 ;;; The object that has to be there, or of that kind: a description that is wrong about it ends the program.
 (defn there [(o (ptr Object))] (-> (ptr Object)) (when (none? o) (panic "an object that a description relies on is not there")) o)
 (defn present [(v i64)] (-> i64) (when (= v ABSENT) (panic "a value that a description relies on is not there")) v)
-(defn as-kind [(v i64) (kind i64)] (-> (ptr Object))
-  (when (not (kind? v kind)) (panic "a value is not of the kind that a description relies on"))
+(defn as-kind [(v i64) (kind i64) (last i64)] (-> (ptr Object))
+  (when (not (one-of? v kind last)) (panic "a value is not of the kind that a description relies on"))
   (object v))
 
 ;;; The same of a number.

@@ -180,7 +180,7 @@
         (and (= kind VALUE) (or (= (.kind a) FLOAT) (= (.kind a) TRUTH))) a
         (= kind VALUE) (as-value b a (.yes b) (.no b))
         :else (panic "an operand is given as what it cannot be")))
-(defn as-kind [(b (ptr Builder)) (a X) (_ i64)] (-> X) (object b a))
+(defn as-kind [(b (ptr Builder)) (a X) (_ i64) (_last i64)] (-> X) (object b a))
 (defn value [(b (ptr Builder)) (a X)] (-> X) (tracked! b (x VALUE (op b cop/OP-OR (.v a) (const! b heap/OBJECT)))))
 (defn kind? [(b (ptr Builder)) (a X) (kind i64)] (-> X)
   (cond
@@ -194,6 +194,25 @@
             at (cir/op3! (.f b) cop/OP-SELECT cop/T-I64 (.v is-object) (address-in b a) (const! b (heap/no-kind-at)) 0 0)
             k (cir/load-mem! (.f b) cop/T-I64 at 0 2 false)]
         (compare b cir/P-EQ k (const! b kind)))))
+;;; The kind of what may be no object, or none: then one that no object has.
+(defn kind-in [(b (ptr Builder)) (is-object X) (at u32)] (-> u32)
+  (cir/load-mem! (.f b) cop/T-I64 (cir/op3! (.f b) cop/OP-SELECT cop/T-I64 (.v is-object) at (const! b (heap/no-kind-at)) 0 0) 0 2 false))
+;;; Kind `k` is one of those from `kind` to `last`: less than that many past the first, counted so that what is before it
+;;; is past them all.
+(defn among [(b (ptr Builder)) (k u32) (kind i64) (last i64)] (-> X)
+  (if (= kind last) (compare b cir/P-EQ k (const! b kind))
+      (compare b cir/P-ULE (op b cop/OP-SUB k (const! b kind)) (const! b (- last kind)))))
+(defn one-of? [(b (ptr Builder)) (a X) (kind i64) (last i64)] (-> X)
+  (cond
+    (= (.kind a) REFERENCE) (of? b a kind last)
+    (or (= (.kind a) TRUTH) (= (.kind a) FLOAT)) (truth b false)
+    (and (= (.kind a) VALUE) (.fixed a))
+      (truth b (heap/one-of? (.word a) kind last))
+    (of-kind? a) (truth b (and (>= (.of a) kind) (<= (.of a) last)))
+    :else (among b (kind-in b (object? b a) (address-in b a)) kind last)))
+(defn of? [(b (ptr Builder)) (a X) (kind i64) (last i64)] (-> X)
+  (if (.fixed a) (truth b (heap/of? (p/cast (ptr heap/Object) (.word a)) kind last))
+      (among b (kind-in b (compare b cir/P-NE (.v a) (const! b 0)) (.v a)) kind last)))
 (defn there [(b (ptr Builder)) (a X)] (-> X) a)
 (defn present [(b (ptr Builder)) (a X)] (-> X) a)
 (defn none? [(b (ptr Builder)) (a X)] (-> X) (if (.fixed a) (truth b (= (.word a) 0)) (compare b cir/P-EQ (.v a) (const! b 0))))

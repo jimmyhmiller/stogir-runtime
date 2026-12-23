@@ -123,7 +123,8 @@
     (when (not known) (tree/fail n "there is no shape of this name"))
     (format (expansion-allocator) "[{}]" (finish! (mut out)))))
 ;;; What a region is called, and in which one it is to be, or "" for any.
-(defn mark! [(g (mut Gen)) (n Node)] (-> String) (name-text! (mut g) n))
+(defn mark! [(g (mut Gen)) (n Node)] (-> String)
+  (if (tree/tag? n "node") (format (expansion-allocator) "(meaning/mark-of {})" (part-node! (mut g) (tree/child n 0))) (name-text! (mut g) n)))
 (defn among! [(g (mut Gen)) (n Node)] (-> String) (if (= (tree/count-of n) 0) "\"\"" (mark! (mut g) (tree/child n 0))))
 
 ;;; ---- expressions -------------------------------------------------------------------------------
@@ -269,6 +270,7 @@
           (tree/tag? t "inside") (format a "(meaning/inside? c {} {})" (mark! (mut g) (tree/child t 0)) (among! (mut g) (tree/child t 1)))
           (tree/tag? t "early") (format a "(meaning/early? c {})" (name-text! (mut g) (tree/child t 0)))
           (tree/tag? t "kinded") (format a "(meaning/kind? c {} {})" (name-text! (mut g) (tree/child t 0)) (quoted (tree/text (tree/child t 1))))
+          (tree/tag? t "doing") (format a "(meaning/doing? c {})" (quoted (tree/text (tree/child t 0))))
           (tree/tag? t "some") (format a "(> (len {}) 0)" (all-of g (tree/child t 0)))
           (tree/tag? t "unset") (format a "(meaning/unset? c {})" (name-text! (mut g) (tree/child t 0)))
           :else (tree/fail t "this is known only as the program runs: here it is to be known as it is compiled (within, same)"))))

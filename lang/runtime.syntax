@@ -40,7 +40,8 @@ Bytecode = @bytecode('bytecode' '{' @place('place' Number) @constant('constant' 
 # ---- values and objects -------------------------------------------------------------
 Value   = @value('value' Name '=' Variant ('|' Variant)*);
 Variant = @objects('object') | @boxed(Name ':' Type) | @constant(Name);
-Object  = @object('object' Name '{' (Field (',' Field)* ','?)? '}') | @same('object' Name '=' Name);
+# One that `is` another has its fields first, and is one of that wherever one is wanted.
+Object  = @object('object' Name @parent(('is' Name)?) '{' (Field (',' Field)* ','?)? '}') | @same('object' Name '=' Name);
 Field   = @field(@settled('settled')? @changes('var')? Name ':' Type);
 Type    = @nothing('none') | @maybe(Plain '?') | Plain;
 Plain   = @many('[' Type ']') | @type(NameText) Space;
@@ -56,9 +57,10 @@ Param  = @param(Name ':' Type);
 # What the engine itself does (engine/given.coil), by its name there.
 # `running`: it may run functions of the program before it gives anything.
 Given  = @given('given' @running('running')? Signature);
-# Its name may be in another's: `native string.len(s)`. It may take any number at the end.
+# Its name may be in another's (`native string.len(s)`), or say more by `:` and `@`, as the language takes them.
+#  It may take any number at the end.
 Native = @native('native' NativeName '(' @params((NativeParam (',' NativeParam)*)?) ')' Body);
-NativeName  = @name([a-zA-Z_] Word* ('.' [a-zA-Z_] Word*)?) Space;
+NativeName  = @name([a-zA-Z_] Word* ([.:@] [a-zA-Z_@] Word*)*) Space;
 NativeParam = @rest(Name '...') | Param | @operand(Name);
 # An object there is one of, made when it is first wanted, and there as long as the program is.
 Kept   = @kept('kept' Name ':' Type '=' Expr);
@@ -96,7 +98,9 @@ Guard   = @per('per' Name '=' !'=' Expr) | @known(Name '=' !'=' Expr) | @is(Name
 Body  = '=' Expr | Braces;
 Block = Braces | Expr;
 Braces = @block('{' Step* '}');
+# Its type may be said, where more is put into it later than what is there first.
 Step  = @let('let' Name '=' Expr) ';'?
+      | @typed('let' Name ':' Type '=' Expr) ';'?
       | @while('while' Expr Braces)
       | @for('for' Name 'in' Expr '..' Expr Braces)
       | @return('return' Expr?) ';'
@@ -131,7 +135,7 @@ Atom "an expression" = @group('(' Expr ')')
 Init  = @init(Name ':' Expr);
 
 # ---- words -------------------------------------------------------------------------------------
-# A text in double quotes; {…} in it is an expression whose text goes there.
+# A text in double quotes; {…} in it is an expression whose text goes there, and \{ and \} are braces.
 Template = @template(["] (@chars(Chars) | '{' @hole(Expr) "}")* ["]) Space;
 Chars    = ([^"\\{}\n] | "\\" .)+;
 String   = ["] @string(([^"\\\n] | "\\" .)*) ["] Space;

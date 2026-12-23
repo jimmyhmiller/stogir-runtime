@@ -284,6 +284,8 @@
   (let [x (context c)]
     (push! (field x regions) (Region :name name :jumps (no-args) :finally finally :ways (ArrayList::new [Way] (malloc-allocator)) :what -1 :around -1 :own -1))
     (- (len (.regions x)) 1)))
+;;; What the region of a node is called: as nothing in a program is.
+(defn mark-of [(n Node)] (-> String) (format (malloc-allocator) "at {}" (.id n)))
 (defn region! [(c (ptr Compiling)) (name String)] (-> void) (new-region! c name false) (do))
 (defn region-end! [(c (ptr Compiling))] (-> void)
   (let [x (context c) k (- (len (.regions x)) 1)]
@@ -399,6 +401,7 @@
     found))
 (defn early? [(c (ptr Compiling)) (name String)] (-> bool)
   (let [v (var-named c name)] (and (!= (p/cast i64 v) 0) (or (.loose v) (not (.set v))))))
+(defn doing? [(c (ptr Compiling)) (kind String)] (-> bool) (= (.kind (context c)) kind))
 (defn kind? [(c (ptr Compiling)) (name String) (kind String)] (-> bool)
   (let [v (var-named c name)] (and (!= (p/cast i64 v) 0) (= (.kind v) kind))))
 

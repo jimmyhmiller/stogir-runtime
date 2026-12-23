@@ -38,7 +38,7 @@
                   (when (and (not seen) (and (not (.rest p)) (= (.name p) name)))
                     (match type
                       (Type::Float [] (format! (mut (.proofs to)) " (and (= operation operation-{}) (= k {}) (= j {})) build/NUMBER" (.name o) k j))
-                      (Type::Object [n] (format! (mut (.proofs to)) " (and (= operation operation-{}) (= k {}) (= j {})) {}" (.name o) k j n))
+                      (Type::Object [n] (when (= (.last (get (.objects (load m)) n)) n) (format! (mut (.proofs to)) " (and (= operation operation-{}) (= k {}) (= j {})) {}" (.name o) k j n)))
                       (_ (do)))))))
             (when (or (tree/tag? g "known") (tree/tag? g "per"))
               (push! (mut named) (tree/name-of g))))))))
@@ -595,5 +595,7 @@
       (run/declare! (mut s) "v" (Type::Any))
       (when (tree/tag? c "error") (tree/fail c "every value has a text"))
       (format! (mut (.text to)) "\n  (when {} " (guard! (mut s) (tree/child (tree/child c 0) 0)))
-      (let [body (tree/child c 1)] (format! (mut (.text to)) "(return-from :whole {}))" (run/fit s body (run/made! (mut s) body) (Type::Bytes))))))
+      (let [body (tree/child c 1)]
+        (when (and (.throws (load m)) (run/raises? m body)) (tree/fail body "a value is shown without an error"))
+        (format! (mut (.text to)) "(return-from :whole {}))" (run/fit s body (run/made! (mut s) body) (Type::Bytes))))))
   (push-str! (mut (.text to)) "\n  (panic \"a value has no text\"))))\n"))

@@ -18,7 +18,9 @@
   (Many [(of (ptr Type))]))
 
 (defstruct Field [(name String) (type Type) (changes bool) (settled bool) (number i64) (at Node)])
-(defstruct Kind [(name String) (fields (ArrayList Field)) (at Node)])
+;;; `parent`: the kind it is one of too, or -1, and `last` the last of those that are one of it: they are numbered
+;;; from its own number on, each before those that are one of it.
+(defstruct Kind [(name String) (parent i64) (last i64) (fields (ArrayList Field)) (at Node)])
 (defstruct Param [(name String) (type Type) (fixed bool) (rest bool)])
 ;;; `pure`: what it gives depends on nothing that may change, so it can be remembered. `runs`: it may
 ;;; run functions of the program (run.coil `find-runs!`). `raises`: it may raise an error, in a language where that goes
@@ -99,7 +101,7 @@
       (tree/tag? item "value") (value! (mut m) item)
       (tree/tag? item "object")
         (do (named-once m item)
-            (push! (mut (.objects m)) (Kind :name (tree/name-of item) :fields (list [Field]) :at item)))
+            (push! (mut (.objects m)) (Kind :name (tree/name-of item) :parent -1 :last -1 :fields (list [Field]) :at item)))
       (tree/tag? item "same")
         (do (named-once m item)
             (push! (mut (.same m)) (Same :name (tree/name-of item) :is (tree/text (tree/child item 1)) :at item)))
@@ -120,10 +122,29 @@
                 (set! (.number m) (tree/name-of v)))
           :else (do))))
 
+;;; Numbers the objects so that those that are one of another come right after it.
+(defn in-order! [(m (mut Model))] (-> void)
+  (let [was (.objects m) (mut out) (list [Kind])]
+    (for [i (range 0 (len was))]
+      (let [p (tree/needed (.at (get was i)) "parent")]
+        (if (= (tree/count-of p) 0) (below! was i -1 (mut out))
+            (when (< (object-named m (tree/text (tree/child p 0))) 0) (tree/fail p "there is no object of this name")))))
+    (when (!= (len out) (len was)) (tree/fail (.at (get was 0)) "some objects are each one of the other"))
+    (set! (.objects m) out)))
+(defn below! [(all (ArrayList Kind)) (i i64) (parent i64) (out (mut (ArrayList Kind)))] (-> void)
+  (let [at (len out) k (get all i)]
+    (push! (mut out) (Kind :name (.name k) :parent parent :last at :fields (list [Field]) :at (.at k)))
+    (for [j (range 0 (len all))]
+      (let [p (tree/needed (.at (get all j)) "parent")]
+        (when (and (> (tree/count-of p) 0) (= (tree/text (tree/child p 0)) (.name k))) (below! all j at (mut out)))))
+    (set! (.last (elem (mut out) at)) (- (len out) 1))))
+;;; Whether kind `a` is one of kind `b`.
+(defn within? [(m Model) (a i64) (b i64)] (-> bool)
+  (and (and (>= a 0) (>= b 0)) (and (>= a b) (<= a (.last (get (.objects m) b))))))
+
 (defn meanings! [(m (mut Model)) (file Node)] (-> void)
   (for [item (tree/children file)]
     (cond
-      (tree/tag? item "object") (fields! (mut m) (object-named m (tree/name-of item)) item)
       (or (tree/tag? item "pure") (tree/tag? item "fn")) (function! (mut m) item)
       (or (tree/tag? item "native") (tree/tag? item "given")) (function! (mut m) item)
       (tree/tag? item "op") (operation! (mut m) item)
@@ -171,6 +192,9 @@
       :else (do))))
 
 (defn fields! [(m (mut Model)) (object i64) (item Node)] (-> void)
+  ; Those of what it is one of are the same fields, in the same places.
+  (let [p (.parent (get (.objects m) object))]
+    (when (>= p 0) (for [f (.fields (get (.objects m) p))] (push! (mut (.fields (elem (mut (.objects m)) object))) f))))
   (for [f (tree/children item)]
     (when (tree/tag? f "field")
       (let [name (tree/name-of f) type (type-of m (tree/child f (- (tree/count-of f) 1))) number (.fields m)]
@@ -237,5 +261,7 @@
     (when (= (.value m) "") (tree/fail (get files 0) "nothing says what a value is (value NAME = …)"))
     (for [s (.same m)]
       (when (< (object-named m (.name s)) 0) (tree/fail (.at s) (format (expansion-allocator) "there is no object {} (that is no other name)" (.is s)))))
+    (in-order! (mut m))
+    (for [i (range 0 (len (.objects m)))] (fields! (mut m) i (.at (get (.objects m) i))))
     (for [f files] (meanings! (mut m) f))
     m))

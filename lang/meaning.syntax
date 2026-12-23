@@ -43,11 +43,12 @@ Break    = @break('break' Unless) | @leave('break');
 # region around it, out of the function, or as the error it was.
 Try      = @try('try' Block 'catch' Name Block) | @finally('try' Block 'finally' Block);
 Raise    = @raise('raise' Expr);
-# A region is left to its end from anywhere in it, by the name it is given here or that the program gives it;
+# A region is left to its end from anywhere in it, by the name it is given here or that the program gives it,
+# or as that of a node (`at n`);
 # `leave "a" in n`: the outermost region "a" in the innermost n.
 Region   = @region('region' Mark Block);
 Leave    = @leaving('leave' Mark @among(('in' Mark)?));
-Mark     = @symbol(String) | @symbol(Name);
+Mark     = @node('at' Name) | @symbol(String) | @symbol(Name);
 # The nodes of a shape in others, however deep: but for those in nodes of a shape (`outside`), or in nodes
 # of a shape only (`through`). None is looked for in one that is found. Said in a block, for what is after it there.
 Find     = @find('find' Name '...' '=' Name 'in' Name @spread('...'?) (@outside('outside' Name) | @only('through' Name)));
@@ -64,9 +65,10 @@ Unless   = @unless('unless' Test) | @when('if' Test);
 # Whether there is a variable of the name in the scope there is now (declared), or one that has
 # no value yet (unset), or one of the name anywhere (own): of this function. Whether a variable, of this function or
 # one around it, may have no value yet (early), or is of a kind; whether there is such a region around (inside);
-# and whether there are any of many parts (any).
+# whether there are any of many parts (any); and whether the function made here is of a kind itself, and not one around
+# it (doing), as `as` says of its closure.
 Test     = @within('within' Name) | @looping('looping') | @own('own' Variable1) | @truth('truth' '(' Expr ')') | @same('same' Name Name)
-         | @inside('inside' Mark @among(('in' Mark)?)) | @early('early' Variable1) | @kinded('kind' Variable1 Name) | @some('any' Name)
+         | @inside('inside' Mark @among(('in' Mark)?)) | @early('early' Variable1) | @kinded('kind' Variable1 Name) | @some('any' Name) | @doing('doing' Name)
          | @declared('declared' Variable1) | @unset('unset' Variable1);
 # `declare n = e` can be named after `e`, and `declare n then e` in it too. `else` is for where
 # no scope is around it.

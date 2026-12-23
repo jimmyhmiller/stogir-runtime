@@ -5,7 +5,7 @@
 (import "coil.meta" :use [expansion-allocator])
 (import "coil.arraylist" :use [ArrayList])
 (import "coil.fs" :as fs)
-(import "coil.string" :as str :use [format])
+(import "coil.string" :as str :use [format StringBuilder])
 (import "coil.result" :use [Ok Err])
 (import "coil.langkit.peg" :as peg)
 (import "coil.langkit.source" :as source :use [Span Diagnostic])
@@ -49,6 +49,17 @@
 
 ;;; All that was written there.
 (defn raw [(n Node)] (-> String) (let [span (span-of n)] (sub (.text (.file n)) (.lo span) (.hi span))))
+;;; A piece of a text (`chars`), as Coil has it: there a brace needs no `\` before it.
+(defn said [(n Node)] (-> String)
+  (let [all (raw n) (mut out) (StringBuilder::new (expansion-allocator)) (mut i) 0]
+    (while (< i (len all))
+      (if (and (= (get all i) #\\) (< (+ i 1) (len all)))
+          (let [next (get all (+ i 1))]
+            (when (and (!= next #\{) (!= next #\})) (push! (mut out) (get all i)))
+            (push! (mut out) next)
+            (set! i (+ i 2)))
+          (do (push! (mut out) (get all i)) (set! i (+ i 1)))))
+    (finish! (mut out))))
 ;;; The same without the space after it.
 (defn text [(n Node)] (-> String)
   (let [span (span-of n) all (.text (.file n)) (mut hi) (.hi span)]

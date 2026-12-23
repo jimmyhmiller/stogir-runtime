@@ -114,6 +114,8 @@
                               (tree/text (tree/child (tree/child b 5) 0)) (tree/raw (tree/child (tree/child b 5) 1))
                               (tree/text (tree/child (tree/child b 6) 0)) (tree/raw (tree/child (tree/child b 6) 1))))))))
     out))
+;;; What a meaning calls nil.
+(defn nil-of [(m model/Model)] (-> i64) (let [k (model/constant-named m "Nil")] (if (>= k 0) k (model/constant-named m "Undefined"))))
 ;;; How many functions a program may be in at once (`limit`), if the language says.
 (defn limit-text [(files (ArrayList Node))] (-> String)
   (let [a (expansion-allocator) (mut out) ""]
@@ -122,7 +124,7 @@
         (when (tree/tag? l "limit")
           (let [t (tree/child l 1) (mut text) (StringBuilder::new a)]
             (for [part (tree/children t)]
-              (if (tree/tag? part "chars") (push-str! (mut text) (tree/raw part)) (tree/fail part "what a program says beyond its limit is a text alone")))
+              (if (tree/tag? part "chars") (push-str! (mut text) (tree/said part)) (tree/fail part "what a program says beyond its limit is a text alone")))
             (set! out (format a "  (program/limit! {} (text/of \"{}\"))\n" (tree/text (tree/child l 0)) (finish! (mut text))))))))
     out))
 ;;; What a program says that is refused, or fails (`errors`), as functions of the parts each is made of.
@@ -150,7 +152,7 @@
     (push-str! (mut out) "(let [(mut b-) (StringBuilder::new (malloc-allocator))]")
     (for [part (tree/children t)]
       (if (tree/tag? part "chars")
-          (format! (mut out) " (push-str! (mut b-) \"{}\")" (tree/raw part))
+          (format! (mut out) " (push-str! (mut b-) \"{}\")" (tree/said part))
           (let [hole (tree/child part 0) name (tree/text hole) (mut known) false]
             (for [x names] (when (= x name) (set! known true)))
             (when (not known)
@@ -194,10 +196,10 @@
     (for [o ["Closure" "Capture" "Cell" "Captured" "GetCell" "SetCell"]]
       (when (< (model/operation-named m o) 0)
         (tree/fail item (format a "the engine makes functions and cells with operations of the language, and there is no {} (engine/meaning.coil says what each does)" o))))
-    (when (< (model/constant-named m "Nil") 0) (tree/fail item "a meaning's nil is the value's constant Nil, and there is none"))
+    (when (< (nil-of m) 0) (tree/fail item "a meaning's nil is the value's constant Nil or Undefined, and there is neither"))
     (when (< (model/function-named m "symbol") 0) (tree/fail item "the meanings name names, and nothing says what a name is (symbols)"))
     (when (< (model/function-named m "function_of") 0) (tree/fail item "the meanings make functions, and nothing says what one is (functions)"))
-    (format! (mut out) "(const GRAMMAR \"{}\")\n(const meaning-nil {})\n" (escaped (tree/load-text grammar from)) (run/constant-code (model/constant-named m "Nil")))
+    (format! (mut out) "(const GRAMMAR \"{}\")\n(const meaning-nil {})\n" (escaped (tree/load-text grammar from)) (run/constant-code (nil-of m)))
     (push-str! (mut out) "(defn meaning-name [(t String)] (-> i64) (symbols/named (fnptr-of make-symbol) (text/of t)))\n")
     (let [f (get (.functions (load m)) (model/function-named m "function_of")) (mut given) (StringBuilder::new a) ps ["code" "name" "arity" "kind"]]
       (for [i (range 0 (len (.params f)))]
