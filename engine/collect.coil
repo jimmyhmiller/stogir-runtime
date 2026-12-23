@@ -8,6 +8,9 @@
 ;;;   - the places of each function run as bytecode, and the operands of what it is doing;
 ;;;   - the words of every function of the program (its constants and fixed operands);
 ;;;   - what every site remembers, which compiled code may take for granted (engine/site.coil);
+;;;   - the same of each fiber that waits (engine/fiber.coil): of those that sent to the one that runs, and
+;;;     of the others an object has that is reached;
+;;;   - what is given and still wanted (engine/program.coil), and what functions of the runtime hold;
 ;;;   - the names (symbols), and the variables of the whole program (globals), and their texts;
 ;;;   - what the runtime holds (heap `held`), and what the call gives.
 (module stogir-runtime.engine.collect)
@@ -19,23 +22,52 @@
 (import "stogir-runtime.engine.symbols" :as symbols)
 (import "stogir-runtime.engine.frames" :as frames)
 (import "stogir-runtime.engine.program" :as program)
+(import "stogir-runtime.engine.fiber" :as fiber)
 
 (defn maybe! [(given i64)] (-> void) (when (heap/time?) (collect! given)))
 
 (defn collect! [(given i64)] (-> void)
   (heap/mark-value! given)
-  (let [(mut vs) (frames/values)] (for [v vs] (heap/mark-value! v)) (free! (mut vs)))
-  (for [a (frames/activations)]
-    (when (not (.compiled a))
-      (for [k (range 0 (.count a))] (heap/mark-value! (load (p/index (.words a) k))))))
+  (when (.started (fiber/fibers)) (fiber/put-away!) (senders!))
+  (when (not (.started (fiber/fibers))) (hands!))
   (for [c (program/functions)] (function! (.function (load c))))
   (for [s (site/all)] (site/each-held s (fnptr-of held!)))
   (table! (symbols/table))
   (table! (symbols/globals))
   (for [o (.held (load (heap/heap)))] (heap/mark-object! o))
-  (for [o (heap/made-held)] (heap/mark-object! (p/cast (ptr heap/Object) o)))
   (heap/trace!)
+  ; What a fiber has may be all that has another.
+  (let [h (heap/heap)]
+    (while (> (len (.fibers h)) 0)
+      (let [f (fiber/fiber-of (get (.fibers h) (- (len (.fibers h)) 1)))]
+        (pop! (field h fibers))
+        ; One that waits is where it gave, in it or an attempt in it; one that sent is a sender above.
+        (when (and (not (.marked f)) (= (.state f) fiber/WAITING)) (up-to! (.inner f) f))
+        (set! (.marked f) true)
+        (heap/trace!))))
+  (when (.started (fiber/fibers)) (fiber/look-back!) (fiber/sweep!))
   (heap/sweep!))
+;;; What the fiber whose the engine's state is now has in its hands.
+(defn hands! [] (-> void)
+  (let [(mut vs) (frames/values)] (for [v vs] (heap/mark-value! v)) (free! (mut vs)))
+  (for [a (frames/activations)]
+    (when (not (.compiled a))
+      (for [k (range 0 (.count a))] (heap/mark-value! (load (p/index (.words a) k))))))
+  (for [v (program/given-now)] (heap/mark-value! v))
+  (heap/mark-holds!)
+  (for [o (heap/made-held)] (heap/mark-object! (p/cast (ptr heap/Object) o))))
+;;; The fiber that runs, and those that sent to it, on to what ran before any.
+(defn senders! [] (-> void)
+  (let [(mut f) (.now (fiber/fibers))]
+    (while (not (fiber/none? f)) (one! f) (set! f (.sender f)))))
+(defn up-to! [(from (ptr fiber/Fiber)) (to (ptr fiber/Fiber))] (-> void)
+  (let [(mut f) from]
+    (while (!= (p/cast i64 f) (p/cast i64 to)) (one! f) (set! f (.sender f)))
+    (one! to)))
+(defn one! [(f (ptr fiber/Fiber))] (-> void)
+  (set! (.marked f) true)
+  (heap/mark-value! (.value f))
+  (when (.placed f) (fiber/look! f) (hands!)))
 
 (defn function! [(f ir/Function)] (-> void)
   (heap/mark-value! (.named f))

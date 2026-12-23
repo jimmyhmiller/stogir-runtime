@@ -7,13 +7,34 @@
 (import "stogir-runtime.engine.text" :as text)
 
 ;;; What the language says a program that fails says besides its message, and the status it ends with.
-(defstruct Failing [(said bool) (trace (fnptr (cc/NativeCc::C) [] void)) (status i32)])
+;;; Where the language says what an error is to a program (`raises`): `value` makes that of the
+;;; message; `text`, what a program that ends with one says; and `caught` has the program go on where it
+;;; is caught (engine/fiber.coil), or gives false where it is not.
+(defstruct Failing [(said bool) (trace (fnptr (cc/NativeCc::C) [] void)) (status i32)
+                    (raises bool) (value (fnptr (cc/NativeCc::C) [heap/Bytes] i64)) (text (fnptr (cc/NativeCc::C) [i64] heap/Bytes))
+                    (catches bool) (caught (fnptr (cc/NativeCc::C) [i64] bool))])
+(defn raising! [(value (fnptr (cc/NativeCc::C) [heap/Bytes] i64)) (text (fnptr (cc/NativeCc::C) [i64] heap/Bytes))] (-> void)
+  (let [f (field the-failing cell)] (set! (.raises f) true) (set! (.value f) value) (set! (.text f) text)))
+(defn catching! [(caught (fnptr (cc/NativeCc::C) [i64] bool))] (-> void)
+  (let [f (field the-failing cell)] (set! (.catches f) true) (set! (.caught f) caught)))
 (def the-failing (var-static Failing (zeroed Failing)))
 (defn failing! [(trace (fnptr (cc/NativeCc::C) [] void)) (status i64)] (-> void)
   (let [f (field the-failing cell)] (set! (.said f) true) (set! (.trace f) trace) (set! (.status f) (cast i32 status))))
 
 (extern exit :cc (cc/NativeCc::C) [i32] (-> void))
+;;; The program does something wrong, which the runtime says.
 (defn stop! [(message heap/Bytes)] (-> never)
+  (let [f (field the-failing cell)]
+    (if (.raises f) (let [value (.value f)] (raise! (value message))) (end! message)))
+  (unreachable))
+;;; An error that is value `v` to the program: it goes on where that is caught, or ends.
+(defn raise! [(v i64)] (-> never)
+  (let [f (field the-failing cell)]
+    (when (not (.raises f)) (panic "an error is a value, and nothing says what a program ends with then (uncaught)"))
+    (when (.catches f) (let [caught (.caught f)] (when (caught v) (panic "an error that is caught goes on where it was"))))
+    (let [text (.text f)] (end! (text v))))
+  (unreachable))
+(defn end! [(message heap/Bytes)] (-> never)
   (text/print-to! (: 2 i32) (text/join message (text/of "\n")))
   (let [f (field the-failing cell)]
     (if (.said f)

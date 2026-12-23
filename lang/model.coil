@@ -9,8 +9,9 @@
 ;;; ---- types ---------------------------------------------------------------------------------
 ;;; `Object` is one kind of object; `Constant` a variant of the value that is itself its only one.
 ;;; `Words` are the rest of an operation's operands (`args...`), values that are where they are given.
+;;; `Never` is what an error gives; `Fiber` one of the engine's (engine/fiber.coil).
 (defsum Type
-  (Nothing) (Int) (Float) (Truth) (Bytes) (Code) (Native) (Any) (Words)
+  (Nothing) (Never) (Fiber) (Int) (Float) (Truth) (Bytes) (Code) (Native) (Any) (Words)
   (Object [(index i64)])
   (Constant [(index i64)])
   (Maybe [(of (ptr Type))])
@@ -19,10 +20,13 @@
 (defstruct Field [(name String) (type Type) (changes bool) (settled bool) (number i64) (at Node)])
 (defstruct Kind [(name String) (fields (ArrayList Field)) (at Node)])
 (defstruct Param [(name String) (type Type) (fixed bool) (rest bool)])
-;;; `pure`: what it gives depends on nothing that may change, so it can be remembered.
-(defstruct Function [(name String) (pure bool) (native bool) (given bool) (params (ArrayList Param)) (gives Type) (body Node) (at Node)])
-(defstruct Operation [(name String) (params (ArrayList Param)) (cases (ArrayList Node)) (at Node)])
+;;; `pure`: what it gives depends on nothing that may change, so it can be remembered. `runs`: it may
+;;; run functions of the program (run.coil `find-runs!`).
+(defstruct Function [(name String) (runs bool) (pure bool) (native bool) (given bool) (params (ArrayList Param)) (gives Type) (body Node) (at Node)])
+(defstruct Operation [(name String) (runs bool) (params (ArrayList Param)) (cases (ArrayList Node)) (at Node)])
 
+;;; An object there is one of (`kept`).
+(defstruct Kept [(name String) (type Type) (body Node)])
 ;;; Another name of an object, for a part that names what the language has as something else.
 (defstruct Same [(name String) (is String) (at Node)])
 (defstruct Model
@@ -31,12 +35,13 @@
    (objects (ArrayList Kind)) (same (ArrayList Same)) (functions (ArrayList Function)) (operations (ArrayList Operation))
    (show (Option Node))
    (fields i64)                                   ; how many there are in all: each is a kind of memory of its own
+   (kept (ArrayList Kept))
    (names (ArrayList String))])                   ; the names written in it (`name "…"`), each found once
 
 (defn list [T] [] (-> (ArrayList T)) (ArrayList::new [T] (expansion-allocator)))
 (defn new [] (-> Model)
   (Model :value "" :number "" :constants (list [String]) :objects (list [Kind]) :same (list [Same]) :functions (list [Function])
-         :operations (list [Operation]) :show (None [Node]) :fields 0 :names (list [String])))
+         :operations (list [Operation]) :show (None [Node]) :fields 0 :kept (list [Kept]) :names (list [String])))
 ;;; The number of the name written `text`, among those of the description.
 (defn name-number! [(m (ptr Model)) (text String)] (-> i64)
   (let [(mut n) -1]
@@ -44,6 +49,8 @@
     (when (< n 0) (push! (field m names) text) (set! n (- (len (.names (load m))) 1)))
     n))
 
+(defn kept-named [(m Model) (name String)] (-> i64)
+  (let [(mut at) -1] (for [i (range 0 (len (.kept m)))] (when (= (.name (get (.kept m) i)) name) (set! at i))) at))
 (defn object-named [(m Model) (name String)] (-> i64)
   (let [(mut at) -1]
     (for [i (range 0 (len (.objects m)))] (when (= (.name (get (.objects m) i)) name) (set! at i)))
@@ -74,6 +81,8 @@
           (= name "Bytes") (Type::Bytes)
           (= name "Code") (Type::Code)
           (= name "NativeCode") (Type::Native)
+          (= name "Fiber") (Type::Fiber)
+          (= name "Words") (Type::Words)
           (= name (.value m)) (Type::Any)
           (= name (.number m)) (Type::Float)
           (>= (object-named m name) 0) (Type::Object (object-named m name))
@@ -119,30 +128,43 @@
       (tree/tag? item "truth")
         (let [(mut params) (list [Param])]
           (push! (mut params) (Param :name (tree/name-of item) :type (Type::Any) :fixed false :rest false))
-          (push! (mut (.functions m)) (Function :name "truth" :pure true :native false :given false :params params :gives (Type::Truth) :body (tree/child item 1) :at item)))
+          (push! (mut (.functions m)) (Function :name "truth" :runs false :pure true :native false :given false :params params :gives (Type::Truth) :body (tree/child item 1) :at item)))
       (tree/tag? item "show") (set! (.show m) (Some item))
+      (tree/tag? item "kept")
+        (let [name (tree/name-of item) type (type-of m (tree/child item 1))]
+          (when (>= (kept-named m name) 0) (tree/fail item "there is one of this name already"))
+          (match type (Type::Object [_] (do)) (_ (tree/fail item "what is kept is an object")))
+          (push! (mut (.kept m)) (Kept :name name :type type :body (tree/child item 2))))
+      ; Each is a function of one, by the name of what says it.
+      (or (tree/tag? item "fibers") (tree/tag? item "raises") (tree/tag? item "uncaught"))
+        (let [name (tree/tag item) (mut params) (list [Param])]
+          (when (>= (function-named m name) 0) (tree/fail item "this is said already"))
+          (push! (mut params) (Param :name (tree/name-of item) :type (if (= name "raises") (Type::Bytes) (Type::Any)) :fixed false :rest false))
+          (push! (mut (.functions m)) (Function :name name :runs false :pure false :native false :given false :params params
+                                                 :gives (if (= name "uncaught") (Type::Bytes) (Type::Any)) :body (tree/child item 1) :at item)))
       (tree/tag? item "symbols")
         (let [(mut params) (list [Param])]
           (when (>= (function-named m "symbol") 0) (tree/fail item "what a name is is said already"))
           (push! (mut params) (Param :name (tree/name-of item) :type (Type::Bytes) :fixed false :rest false))
-          (push! (mut (.functions m)) (Function :name "symbol" :pure false :native false :given false :params params
+          (push! (mut (.functions m)) (Function :name "symbol" :runs false :pure false :native false :given false :params params
                                                  :gives (type-of m (tree/child item 1)) :body (tree/child item 2) :at item)))
       (or (tree/tag? item "globals") (tree/tag? item "natives") (tree/tag? item "functions"))
         (let [name (cond (tree/tag? item "globals") "global" (tree/tag? item "natives") "native_value" :else "function_of")
               params (params-of m (tree/needed item "params")) gives (tree/needed item "gives")]
           (when (>= (function-named m name) 0) (tree/fail item "this is said already"))
-          (when (!= (len params) (if (= name "global") 1 3))
+          ; A function may be given also what kind it is said to be (`closure f of n as KIND`), as a name.
+          (when (not (or (= (len params) (if (= name "global") 1 3)) (and (= name "function_of") (= (len params) 4))))
             (tree/fail item (cond (= name "global") "a global is made of a name"
                                   (= name "native_value") "a native function is made of its name, how many it takes, and its code"
-                                  :else "a function is made of its code, its name and how many it takes")))
-          (push! (mut (.functions m)) (Function :name name :pure false :native false :given false :params params
+                                  :else "a function is made of its code, its name, how many it takes, and maybe its kind")))
+          (push! (mut (.functions m)) (Function :name name :runs false :pure false :native false :given false :params params
                                                  :gives (type-of m (tree/child gives 0)) :body (tree/child item (- (tree/count-of item) 1)) :at item)))
       (tree/tag? item "enters")
         (let [(mut params) (list [Param]) type (type-of m (tree/child item 1))
               name (match type (Type::Object [k] (format (expansion-allocator) "enters_{}" (.name (get (.objects m) k)))) (_ (tree/fail item "only an object is entered")))]
           (when (>= (function-named m name) 0) (tree/fail item "what is entered there is said already"))
           (push! (mut params) (Param :name (tree/name-of item) :type type :fixed false :rest false))
-          (push! (mut (.functions m)) (Function :name name :pure true :native false :given false :params params :gives (Type::Code) :body (tree/child item 2) :at item)))
+          (push! (mut (.functions m)) (Function :name name :runs false :pure true :native false :given false :params params :gives (Type::Code) :body (tree/child item 2) :at item)))
       :else (do))))
 
 (defn fields! [(m (mut Model)) (object i64) (item Node)] (-> void)
@@ -165,11 +187,18 @@
                       :type (cond (tree/tag? p "rest") (Type::Words) (> (tree/count-of p) 1) (type-of m (tree/child p 1)) :else (Type::Any))))))
     out))
 
+;;; A native function has a name of its own, which a function of the runtime may have too.
+(defn native-name [(name String)] (-> String) (format (expansion-allocator) "native {}" name))
+;;; Which of the native functions one is, in the order they are written.
+(defn native-number [(m Model) (name String)] (-> i64)
+  (let [(mut k) 0 (mut at) -1]
+    (for [f (.functions m)] (when (.native f) (when (= (.name f) (native-name name)) (set! at k)) (set! k (+ k 1))))
+    at))
 (defn function! [(m (mut Model)) (item Node)] (-> void)
-  (let [name (tree/name-of item) gives (tree/part item "gives") last (tree/child item (- (tree/count-of item) 1))]
+  (let [name (if (tree/tag? item "native") (native-name (tree/name-of item)) (tree/name-of item)) gives (tree/part item "gives") last (tree/child item (- (tree/count-of item) 1))]
     (when (>= (function-named m name) 0) (tree/fail item "there is a function of this name already"))
     (push! (mut (.functions m))
-           (Function :name name :pure (tree/tag? item "pure") :native (tree/tag? item "native") :given (tree/tag? item "given")
+           (Function :name name :runs (tree/has? item "running") :pure (tree/tag? item "pure") :native (tree/tag? item "native") :given (tree/tag? item "given")
                      :params (params-of m (tree/needed item "params"))
                      :gives (cond (tree/tag? item "native") (Type::Any)
                                   :else (match gives (Some [g] (if (> (tree/count-of g) 0) (type-of m (tree/child g 0)) (Type::Nothing))) (None [] (Type::Nothing))))
@@ -179,7 +208,7 @@
   (let [name (tree/name-of item)]
     (when (>= (operation-named m name) 0) (tree/fail item "there is an operation of this name already"))
     (push! (mut (.operations m))
-           (Operation :name name :params (params-of m (tree/needed item "operands")) :cases (tree/children (tree/needed item "cases")) :at item))))
+           (Operation :name name :runs false :params (params-of m (tree/needed item "operands")) :cases (tree/children (tree/needed item "cases")) :at item))))
 
 ;;; The model of a description's files, in any order.
 (defn of-files [(files (ArrayList Node))] (-> Model)

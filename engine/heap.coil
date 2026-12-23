@@ -33,6 +33,8 @@
   (Words :at (p/index (data x) from) :count (- (len x) from)))
 (defn no-words [] (-> Words) (Words :at (p/cast (ptr i64) 0) :count 0))
 (defn count [(w Words)] (-> i64) (.count w))
+;;; The values in a buffer, as words.
+(defn words-of [(b Buffer)] (-> Words) (Words :at (.at b) :count (.room b)))
 (defn word-at [(w Words) (i i64)] (-> i64)
   (when (or (< i 0) (>= i (.count w))) (panic "there is no operand {} of {}" i (.count w)))
   (load (p/index (.at w) i)))
@@ -88,6 +90,8 @@
 (const VALUES 4)
 (const TEXT 5)           ; bytes, two words
 (const REST 6)           ; the second word of one of those
+(const PLAINS 7)         ; a buffer of whole numbers
+(const FIBER 8)          ; one of the engine's fibers (engine/fiber.coil), or 0
 (defstruct Kind [(name String) (words i64) (what (ptr i64))])
 
 ;;; `used`: the bytes of all objects and blocks; at more than `limit`, or always where `stress` is set, it is
@@ -99,7 +103,12 @@
   [(kinds (ptr Kind)) (used i64) (limit i64) (stress bool)
    (grey (ArrayList (ptr Object))) (held (ArrayList (ptr Object)))
    (made (ptr i64)) (count i64) (room i64)
+   (holds (ArrayList Hold)) (fibers (ArrayList i64))
    (chunks (ArrayList Chunk)) (small (ArrayList i64)) (large i64) (collections i64) (freed i64)])
+;;; What a function of the runtime has a name for while it runs functions of the program: `word`, or
+;;; `count` of them, is what a word of an object is (`what`), or OPERANDS, values where they were given.
+(defstruct Hold [(what i64) (word i64) (count i64)])
+(const OPERANDS 9)
 ;;; Memory cells are made in: from `start` to `top` they are, and on to `end` is room for more. One
 ;;; made for a cell too large for the others is that cell alone.
 (defstruct Chunk [(start i64) (top i64) (end i64) (alone bool)])
@@ -121,6 +130,8 @@
     (set! (.limit h) (if (.stress h) -1 FIRST-LIMIT))
     (set! (.grey h) (ArrayList::new [(ptr Object)] a))
     (set! (.held h) (ArrayList::new [(ptr Object)] a))
+    (set! (.holds h) (ArrayList::new [Hold] a))
+    (set! (.fibers h) (ArrayList::new [i64] a))
     (set! (.chunks h) (ArrayList::new [Chunk] a))
     (set! (.small h) (ArrayList::new [i64] a))
     (for [_ (range 0 (+ SMALL 1))] (push! (field h small) 0))
@@ -165,6 +176,35 @@
 ;;; Where the word is that says how much is used, and the most before it is time to collect.
 (defn used-at [] (-> i64) (p/cast i64 (field (heap) used)))
 (defn limit-at [] (-> i64) (p/cast i64 (field (heap) limit)))
+
+;;; ---- held while the program runs ---------------------------------------------------------------------
+;;; Reached as long as the program is.
+(defn keep! [(o (ptr Object))] (-> void) (push! (field (heap) held) o))
+(defn holds [] (-> i64) (len (.holds (heap))))
+(defn unhold! [(to i64)] (-> void) (let [h (heap)] (while (> (len (.holds h)) to) (pop! (field h holds)) (do))))
+(defn hold! [(what i64) (word i64) (count i64)] (-> void) (push! (field (heap) holds) (Hold :what what :word word :count count)))
+(defn hold-object! [(o (ptr Object))] (-> void) (hold! REFERENCE (p/cast i64 o) 1))
+(defn hold-value! [(v i64)] (-> void) (when (object? v) (hold! VALUE v 1)))
+(defn hold-bytes! [(b Bytes)] (-> void) (hold! TEXT (p/cast i64 (.at b)) (.length b)))
+(defn hold-words! [(w Words)] (-> void) (hold! OPERANDS (p/cast i64 (.at w)) (.count w)))
+(defn hold-references! [(b Buffer)] (-> void) (hold! REFERENCES (p/cast i64 (.at b)) (.room b)))
+(defn hold-values! [(b Buffer)] (-> void) (hold! VALUES (p/cast i64 (.at b)) (.room b)))
+(defn hold-plains! [(b Buffer)] (-> void) (hold! PLAINS (p/cast i64 (.at b)) (.room b)))
+(defn hold-fiber! [(f i64)] (-> void) (hold! FIBER f 1))
+;;; What is had by something, `what` as a word of an object is, is reached.
+(defn mark-had! [(what i64) (word i64) (count i64)] (-> void)
+  (cond (= what REFERENCE) (mark-object! (p/cast (ptr Object) word))
+        (= what VALUE) (mark-value! word)
+        (= what REFERENCES)
+          (do (mark-block! word) (for [j (range 0 count)] (mark-object! (p/cast (ptr Object) (load (p/index (at word) j))))))
+        (or (= what VALUES) (= what OPERANDS))
+          (do (when (= what VALUES) (mark-block! word)) (for [j (range 0 count)] (mark-value! (load (p/index (at word) j)))))
+        (or (= what TEXT) (= what PLAINS)) (mark-block! word)
+        ; What a fiber has is looked at once the collector comes to it (engine/collect.coil).
+        (= what FIBER) (when (!= word 0) (push! (field (heap) fibers) word))
+        (or (= what PLAIN) (= what REST)) (do)
+        :else (panic "a word of an object is of no kind the collector knows: {}" what)))
+(defn mark-holds! [] (-> void) (for [x (.holds (heap))] (mark-had! (.what x) (.word x) (.count x))))
 
 ;;; ---- cells -------------------------------------------------------------------------------------------
 (defn at [(a i64)] (-> (ptr i64)) (p/cast (ptr i64) a))
@@ -245,6 +285,9 @@
     (for [i (range 0 (min room (.room b)))] (store! (p/index (.at new) i) (load (p/index (.at b) i))))
     new))
 
+;;; It is time to collect at the next chance.
+(defn due! [] (-> void) (set! (.limit (heap)) -1))
+
 ;;; ---- collecting ----------------------------------------------------------------------------------
 (defn time? [] (-> bool) (let [h (heap)] (and (!= (p/cast i64 (.kinds h)) 0) (> (.used h) (.limit h)))))
 (defn mark-object! [(o (ptr Object))] (-> void)
@@ -262,19 +305,8 @@
         (pop! (field h grey))
         (for [i (range 0 (.words k))]
           (let [what (load (p/index (.what k) i)) at (word [i64] o i)]
-            (cond (= what REFERENCE) (mark-object! (p/cast (ptr Object) (load at)))
-                  (= what VALUE) (mark-value! (load at))
-                  (= what REFERENCES)
-                    (let [b (load (word [Buffer] o i))]
-                      (mark-block! (p/cast i64 (.at b)))
-                      (for [j (range 0 (.room b))] (mark-object! (p/cast (ptr Object) (load (p/index (.at b) j))))))
-                  (= what VALUES)
-                    (let [b (load (word [Buffer] o i))]
-                      (mark-block! (p/cast i64 (.at b)))
-                      (for [j (range 0 (.room b))] (mark-value! (load (p/index (.at b) j)))))
-                  (= what TEXT) (mark-block! (p/cast i64 (.at (load (word [Bytes] o i)))))
-                  (or (= what PLAIN) (= what REST)) (do)
-                  :else (panic "a word of an object is of no kind the collector knows: {}" what))))))))
+            ; A buffer's room is its second word.
+            (mark-had! what (load at) (if (or (= what REFERENCES) (= what VALUES)) (load (p/index at 1)) 1))))))))
 ;;; What was not reached is let go, and the rest is not marked any more. The free cells are found
 ;;; again from the chunks, those next to each other made one, and a chunk of one cell that is let
 ;;; go is given back.
@@ -310,6 +342,11 @@
 ;;; ---- the rest of the vocabulary ----------------------------------------------------------------
 ;;; The words a description is compiled to that are no operators of Coil's. engine/build.coil has
 ;;; all of them too, and makes the instructions for them.
+;;; A number without its fraction, and a whole number as a number. One too large for a whole number is
+;;; some whole number that is another than it (the least there is, as the machine has it).
+(defn whole [(x f64)] (-> i64)
+  (if (and (> x -9223372036854775808.0) (< x 9223372036854775808.0)) (cast i64 x) (<< 1 63)))
+(defn real [(n i64)] (-> f64) (cast f64 n))
 (defn no? [(x bool)] (-> bool) (= x false))
 (defn is? [(v i64) (what i64)] (-> bool) (= v what))
 ;;; Numbers by what they are, all else by what it is.

@@ -9,8 +9,8 @@
 (import "coil.langkit.source" :as source)
 
 (defn file-text [(path String)] (-> String)
-  (match (fs/read-text (malloc-allocator) path)
-    (Ok [text] text)
+  (match (fs/read-file (malloc-allocator) path)
+    (Ok [bytes] (cast String bytes))
     (Err [_] (panic "cannot read {}" path))))
 
 (defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)

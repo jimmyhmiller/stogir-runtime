@@ -20,6 +20,13 @@
     (made at (+ (.length a) (.length b)))))
 (defn same? [(a Bytes) (b Bytes)] (-> bool)
   (and (= (.length a) (.length b)) (= (memcmp (.at a) (.at b) (.length a)) (: 0 i32))))
+;;; Byte `i`, and which of two comes first: less than 0, 0 or more, as of numbers.
+(defn byte [(b Bytes) (i i64)] (-> i64)
+  (when (or (< i 0) (>= i (.length b))) (panic "a description looks at byte {} of a text of {}" i (.length b)))
+  (cast i64 (load (p/index (.at b) i))))
+(defn order [(a Bytes) (b Bytes)] (-> i64)
+  (let [n (if (< (.length a) (.length b)) (.length a) (.length b)) c (if (= n 0) 0 (cast i64 (memcmp (.at a) (.at b) n)))]
+    (if (!= c 0) c (- (.length a) (.length b)))))
 (defn as-string [(b Bytes)] (-> String) (cast String (slice::new (.at b) (.length b))))
 
 (defn int [(n i64)] (-> Bytes)

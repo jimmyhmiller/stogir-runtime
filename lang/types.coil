@@ -9,6 +9,8 @@
 (defn same? [(a Type) (b Type)] (-> bool)
   (match a
     (Type::Nothing [] (match b (Type::Nothing [] true) (_ false)))
+    (Type::Never [] (match b (Type::Never [] true) (_ false)))
+    (Type::Fiber [] (match b (Type::Fiber [] true) (_ false)))
     (Type::Int [] (match b (Type::Int [] true) (_ false)))
     (Type::Float [] (match b (Type::Float [] true) (_ false)))
     (Type::Truth [] (match b (Type::Truth [] true) (_ false)))
@@ -24,7 +26,7 @@
 
 (defn text [(m Model) (t Type)] (-> String)
   (match t
-    (Type::Nothing [] "nothing") (Type::Int [] "Int") (Type::Float [] "Float") (Type::Truth [] "Truth")
+    (Type::Nothing [] "nothing") (Type::Never [] "an error") (Type::Fiber [] "Fiber") (Type::Int [] "Int") (Type::Float [] "Float") (Type::Truth [] "Truth")
     (Type::Bytes [] "Bytes") (Type::Code [] "Code") (Type::Words [] "the rest") (Type::Native [] "NativeCode") (Type::Any [] (.value m))
     (Type::Object [i] (.name (get (.objects m) i)))
     (Type::Constant [i] (get (.constants m) i))
@@ -34,7 +36,7 @@
 ;;; What it is in Coil.
 (defn coil [(t Type)] (-> String)
   (match t
-    (Type::Nothing [] "void") (Type::Int [] "i64") (Type::Float [] "f64") (Type::Truth [] "bool")
+    (Type::Nothing [] "void") (Type::Never [] "never") (Type::Fiber [] "i64") (Type::Int [] "i64") (Type::Float [] "f64") (Type::Truth [] "bool")
     (Type::Bytes [] "heap/Bytes") (Type::Code [] "i64") (Type::Words [] "heap/Words") (Type::Native [] "i64") (Type::Any [] "i64") (Type::Constant [_] "i64")
     (Type::Object [_] "(ptr heap/Object)")
     (Type::Maybe [of] (coil (load of)))
@@ -52,10 +54,11 @@
         :else (match t
                 (Type::Any [] "heap/VALUE") (Type::Maybe [_] "heap/VALUE")
                 (Type::Bytes [] "heap/TEXT")
-                (Type::Many [of] (if (reference? (load of)) "heap/REFERENCES" "heap/VALUES"))
+                (Type::Fiber [] "heap/FIBER")
+                (Type::Many [of] (cond (reference? (load of)) "heap/REFERENCES" (same? (load of) (Type::Int)) "heap/PLAINS" :else "heap/VALUES"))
                 (_ "heap/PLAIN"))))
 ;;; What a place for it holds before anything is there.
-(defn empty [(t Type)] (-> String) (if (reference? t) "0" "heap/ABSENT"))
+(defn empty [(t Type)] (-> String) (if (or (reference? t) (same? t (Type::Int))) "0" "heap/ABSENT"))
 ;;; None, as a Coil expression of the type's own.
 (defn empty-value [(t Type)] (-> String) (if (reference? t) "(heap/no-object)" "heap/ABSENT"))
 ;;; What it is in compiled code (engine/build.coil).

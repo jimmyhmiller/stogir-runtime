@@ -1,0 +1,202 @@
+;;; Fibers: functions of the program that are run in turn, each with a stack of its own. One is sent
+;;; a value, and runs from there till it gives one, which is what the sending gives: at its end, or
+;;; before, where it waits to be sent the next. What a new one does with the first value is the
+;;; language's to say (`fibers`).
+;;;
+;;; An error in a fiber ends it, and whoever sent to it goes on (`state` says FAILED, and what the
+;;; sending gives is the error's value): so a fiber is also how an error is caught. One made only
+;;; for that is an attempt (`attempt!`): what it runs is still a part of the fiber that sent to it, so
+;;; what gives in it gives from that one, and has it wait with all that it is in the middle of.
+;;;
+;;; What the engine keeps of what runs is a fiber's own, and is put away while another runs (`Own`).
+(module stogir-runtime.engine.fiber)
+(import "coil.alloc" :use [malloc-allocator box!])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
+(import "coil.var" :use [var-static])
+(import "stogir-runtime.engine.heap" :as heap)
+(import "stogir-runtime.engine.frames" :as frames)
+(import "stogir-runtime.engine.interpret" :as interpret)
+(import "stogir-runtime.engine.program" :as program)
+(import "stogir-runtime.engine.fail" :as fail)
+
+;;; The contexts of the C library (ucontext_t), as x86-64 Linux has them: how many bytes one takes, and
+;;; where in it the context that follows and the stack are.
+(extern getcontext :cc (cc/NativeCc::C) [(ptr i8)] (-> i32))
+(extern makecontext :cc (cc/NativeCc::C) [(ptr i8) (fnptr (cc/NativeCc::C) [] void) i32] (-> void))
+(extern swapcontext :cc (cc/NativeCc::C) [(ptr i8) (ptr i8)] (-> i32))
+(extern mmap :cc (cc/NativeCc::C) [(ptr i8) i64 i32 i32 i32 i64] (-> (ptr i8)))
+(extern mprotect :cc (cc/NativeCc::C) [(ptr i8) i64 i32] (-> i32))
+(extern munmap :cc (cc/NativeCc::C) [(ptr i8) i64] (-> i32))
+(extern free :cc (cc/NativeCc::C) [(ptr i8)] (-> void))
+(const CONTEXT 1024)
+(const NEXT-AT 8)
+(const STACK-AT 16)
+(const STACK-SIZE-AT 32)
+;;; Of a stack, which takes no memory till it is used; below it is a page that nothing may touch.
+(const STACK 134217728)
+(const PAGE 4096)
+
+(const NEW 0)
+(const WAITING 1)       ; it gave a value, and is to be sent one
+(const RUNNING 2)
+(const SENDING 3)       ; it sent a value to another, and waits for that
+(const ENDED 4)
+(const FAILED 5)
+
+;;; What a fiber that does not run has put away.
+(defstruct Own [(frames frames/Own) (words interpret/Own) (program program/Own) (made (ptr i64)) (count i64) (room i64) (holds (ArrayList heap/Hold))])
+;;; What a fiber runs in, kept for the next where one is done with it.
+(defstruct Place [(context (ptr i8)) (stack (ptr i8)) (own Own)])
+;;; `value`: what it was sent or gave last. `inner`: where it waits, the fiber that gave: itself, or an
+;;; attempt in it. `script`: it is the program itself, whose errors nothing catches.
+(defstruct Fiber [(state i64) (attempt bool) (script bool) (placed bool) (place Place) (sender (ptr Fiber)) (inner (ptr Fiber)) (value i64) (marked bool)])
+;;; `main`: what ran before any fiber did.
+(defstruct Fibers [(started bool) (main (ptr Fiber)) (now (ptr Fiber)) (all (ArrayList (ptr Fiber))) (places (ArrayList Place))
+                   (begins (fnptr (cc/NativeCc::C) [i64] i64)) (script (fnptr (cc/NativeCc::C) [i64] i64))])
+(def the-fibers (var-static Fibers (zeroed Fibers)))
+(defn fibers [] (-> (ptr Fibers)) (field the-fibers cell))
+(defn no-fiber [] (-> (ptr Fiber)) (p/cast (ptr Fiber) 0))
+(defn none? [(f (ptr Fiber))] (-> bool) (= (p/cast i64 f) 0))
+(defn fiber-of [(word i64)] (-> (ptr Fiber))
+  (when (= word 0) (panic "a description relies on a fiber that is not there"))
+  (p/cast (ptr Fiber) word))
+
+;;; `begins`: what a new fiber does with the first value it is sent; `script`: what the program does.
+(defn start! [(begins (fnptr (cc/NativeCc::C) [i64] i64)) (script (fnptr (cc/NativeCc::C) [i64] i64))] (-> void)
+  (let [f (fibers) a (malloc-allocator)]
+    (set! (.all f) (ArrayList::new [(ptr Fiber)] a))
+    (set! (.places f) (ArrayList::new [Place] a))
+    (set! (.begins f) begins)
+    (set! (.script f) script)
+    (set! (.main f) (box! a Fiber (zeroed Fiber)))
+    (let [m (.main f)]
+      (set! (.state m) RUNNING)
+      (set! (.place m) (Place :context (heap/memory! CONTEXT) :stack (p/cast (ptr i8) 0) :own (own)))
+      (set! (.placed m) true)
+      (set! (.now f) m))
+    (set! (.started f) true)
+    (fail/catching! (fnptr-of caught))))
+
+(defn own [] (-> Own)
+  (let [h (heap/heap)] (Own :frames (frames/own) :words (interpret/own) :program (program/own) :made (.made h) :count (.count h) :room (.room h) :holds (.holds h))))
+(defn own! [(o Own)] (-> void)
+  (let [h (heap/heap)]
+    (frames/own! (.frames o))
+    (interpret/own! (.words o))
+    (program/own! (.program o))
+    (set! (.made h) (.made o))
+    (set! (.count h) (.count o))
+    (set! (.room h) (.room o))
+    (set! (.holds h) (.holds o))))
+
+;;; ---- places ------------------------------------------------------------------------------------------
+;;; PROT_READ and PROT_WRITE; MAP_PRIVATE, MAP_ANONYMOUS and MAP_NORESERVE.
+(defn place! [] (-> Place)
+  (let [f (fibers) n (len (.places f))]
+    (if (> n 0)
+        (let [x (get (.places f) (- n 1))] (pop! (field f places)) x)
+        (let [stack (mmap (p/cast (ptr i8) 0) STACK (: 3 i32) (: 0x4022 i32) (: -1 i32) 0)]
+          (when (= (p/cast i64 stack) -1) (panic "there is no memory left for the stack of a fiber"))
+          (when (!= (mprotect stack PAGE (: 0 i32)) (: 0 i32)) (panic "the end of a fiber's stack cannot be marked"))
+          (Place :context (heap/memory! CONTEXT) :stack stack
+                 :own (Own :frames (frames/own-new) :words (interpret/own-new) :program (program/own-new)
+                           :made (p/cast (ptr i64) 0) :count 0 :room 0 :holds (ArrayList::new [heap/Hold] (malloc-allocator))))))))
+;;; What a fiber ran in is the next one's, with nothing of this one's in it.
+(defn placed-back! [(f (ptr Fiber))] (-> void)
+  (when (.placed f)
+    (let [(mut x) (.place f)]
+      (set! (.len (.records (.frames (.own x)))) 0)
+      (set! (.len (.entered (.stack (.frames (.own x))))) 0)
+      (set! (.len (.activations (.frames (.own x)))) 0)
+      (set! (.len (.holds (.own x))) 0)
+      (set! (.count (.own x)) 0)
+      (set! (.top (.words (.own x))) 0)
+      (set! (.top (.program (.own x))) 0)
+      (set! (.depth (.program (.own x))) 0)
+      (push! (field (fibers) places) x))
+    (set! (.placed f) false)))
+
+;;; ---- one after another -------------------------------------------------------------------------------
+(defn new! [(attempt bool)] (-> (ptr Fiber))
+  (let [f (box! (malloc-allocator) Fiber (zeroed Fiber))]
+    (when (not (.started (fibers))) (panic "a language that says nothing of what a fiber does has none (fibers)"))
+    (set! (.attempt f) attempt)
+    (set! (.inner f) f)
+    (push! (field (fibers) all) f)
+    f))
+(defn switch! [(to (ptr Fiber))] (-> void)
+  (let [s (fibers) from (.now s)]
+    (set! (.own (field from place)) (own))
+    (set! (.now s) to)
+    (own! (.own (.place to)))
+    (swapcontext (.context (.place from)) (.context (.place to)))
+    (do)))
+;;; Where each begins. What it runs in is let go by whoever goes on after it.
+(defn begin :cc (cc/NativeCc::C) [] (-> void)
+  (let [s (fibers) f (.now s) begins (if (.script f) (.script s) (.begins s)) r (begins (.value f))]
+    (ended! (.now s) ENDED r)))
+(defn ended! [(f (ptr Fiber)) (state i64) (v i64)] (-> void)
+  (set! (.value f) v)
+  (set! (.state f) state)
+  (switch! (.sender f))
+  (panic "a fiber goes on after its end"))
+
+;;; What fiber `f` gives for `v`. It is to be NEW or WAITING, as whoever sends has to know.
+(defn send! [(f (ptr Fiber)) (v i64)] (-> i64)
+  (let [s (fibers) now (.now s) new (= (.state f) NEW)]
+    (when (not (or new (= (.state f) WAITING))) (panic "a description sends to a fiber that does not wait to be sent anything"))
+    (when new
+      (let [x (place!) c (.context x)]
+        (set! (.place f) x)
+        (set! (.placed f) true)
+        (getcontext c)
+        (store! (p/cast (ptr i64) (p/index c NEXT-AT)) 0)
+        (store! (p/cast (ptr i64) (p/index c STACK-AT)) (p/cast i64 (p/index (.stack x) PAGE)))
+        (store! (p/cast (ptr i64) (p/index c STACK-SIZE-AT)) (- STACK PAGE))
+        (makecontext c (fnptr-of begin) (: 0 i32))))
+    (set! (.sender f) now)
+    (set! (.state f) RUNNING)
+    (let [whole (whole-of now)]
+      (when (not (.attempt f)) (set! (.state whole) SENDING))
+      (let [to (.inner f)]
+        (set! (.value to) v)
+        (switch! to)
+        (set! (.state whole) RUNNING)
+        (when (or (= (.state f) ENDED) (= (.state f) FAILED)) (placed-back! f))
+        (.value f)))))
+;;; The fiber `f` is an attempt in, or itself.
+(defn whole-of [(f (ptr Fiber))] (-> (ptr Fiber)) (let [(mut x) f] (while (.attempt x) (set! x (.sender x))) x))
+;;; Gives `v` to whoever sent to the fiber that runs, which waits here till it is sent something: that.
+(defn give! [(v i64)] (-> i64)
+  (let [s (fibers) now (.now s) whole (whole-of now)]
+    (when (or (none? (.sender whole)) (.script whole)) (panic "a description gives a value from what is no fiber"))
+    (set! (.value whole) v)
+    (set! (.state whole) WAITING)
+    (set! (.inner whole) now)
+    (switch! (.sender whole))
+    (.value now)))
+;;; An error, value `v`: the fiber it is in fails, unless it is the program itself.
+(defn caught :cc (cc/NativeCc::C) [(v i64)] (-> bool)
+  (let [now (.now (fibers))]
+    (if (or (none? (.sender now)) (.script now)) false
+        (do (ended! now FAILED v) true))))
+;;; The program, run in a fiber of its own, for the room that has.
+(defn run-script! [(v i64)] (-> i64) (let [f (new! false)] (set! (.script f) true) (send! f v)))
+
+;;; ---- the collector's part --------------------------------------------------------------------------------
+;;; What `f` has in its hands is what the engine has, till `look-back!`.
+(defn look! [(f (ptr Fiber))] (-> void) (own! (.own (.place f))))
+(defn put-away! [] (-> void) (let [now (.now (fibers))] (set! (.own (field now place)) (own))))
+(defn look-back! [] (-> void) (own! (.own (.place (.now (fibers))))))
+;;; Those no one has any more are let go; and the marks of the others.
+(defn sweep! [] (-> void)
+  (let [s (fibers) (mut kept) (ArrayList::new [(ptr Fiber)] (malloc-allocator))]
+    (for [f (.all s)]
+      (if (.marked f)
+          (do (set! (.marked f) false) (push! (mut kept) f))
+          (do (placed-back! f) (free (p/cast (ptr i8) f)))))
+    (set! (.marked (.main s)) false)
+    (free! (field s all))
+    (set! (.all s) kept)))

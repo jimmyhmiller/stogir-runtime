@@ -215,6 +215,18 @@
     (X :kind VALUE :v (op b cop/OP-ADD at (op b cop/OP-SHL (.v i) (const! b 3))) :offset 0 :memory (memory-of (+ (.memory pair) 7)) :fixed false :word 0 :of UNKNOWN)))
 (defn as-references [(b (ptr Builder)) (place X)] (-> X) (X :kind REFERENCE :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0 :of UNKNOWN))
 
+;;; ---- between numbers ---------------------------------------------------------------------------------
+(defn whole [(b (ptr Builder)) (a X)] (-> X) (x INT (cir/op1! (.f b) cop/OP-FPTOSI cop/T-I64 (.v a) 64 1)))
+(defn real [(b (ptr Builder)) (a X)] (-> X) (x FLOAT (cir/op1! (.f b) cop/OP-SITOFP cop/T-F64 (.v a) 64 0)))
+;;; Of these, `n`: with `fill` where there are fewer. How many has to be known as the code is made: where it
+;;; is not, the runtime does it (`missed`).
+(defn to-count! [(b (ptr Builder)) (xs (slice X)) (n X) (fill X) (missed u32)] (-> (slice X))
+  (let [(mut out) (ArrayList::new [X] (malloc-allocator))]
+    (if (.fixed n)
+        (for [i (range 0 (.word n))] (push! (mut out) (if (< i (len xs)) (get xs i) fill)))
+        (leave! b missed))
+    (slice out)))
+
 ;;; ---- ways -----------------------------------------------------------------------------------------------
 (defn block! [(b (ptr Builder))] (-> u32) (cir/new-block! (.f b)))
 (defn cold! [(b (ptr Builder))] (-> u32) (let [to (block! b)] (cir/mark-cold! (.f b) to) to))

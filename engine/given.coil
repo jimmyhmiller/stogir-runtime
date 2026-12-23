@@ -2,9 +2,13 @@
 ;;; with `given`, with its parameters and what it gives (std/given.rt).
 (module stogir-runtime.engine.given)
 (import "coil.cc" :as cc)
-(import "stogir-runtime.engine.heap" :as heap)
+(import "coil.primitive" :as p)
+(import "stogir-runtime.engine.heap" :as heap :use [Bytes])
 (import "stogir-runtime.engine.text" :as text)
 (import "stogir-runtime.engine.symbols" :as symbols)
+(import "stogir-runtime.engine.program" :as program)
+(import "stogir-runtime.engine.meaning" :as meaning)
+(import "stogir-runtime.engine.fiber" :as fiber)
 
 (defstruct Time [(seconds i64) (nanoseconds i64)])
 (extern clock_gettime :cc (cc/NativeCc::C) [i32 (ptr Time)] (-> i32))
@@ -21,3 +25,116 @@
 (defn print [(b heap/Bytes)] (-> void) (text/print! b))
 ;;; FNV-1a of a text's bytes, in 32 bits.
 (defn text_hash [(t heap/Bytes)] (-> i64) (symbols/hash t))
+
+;;; ---- numbers and texts --------------------------------------------------------------------------------------
+(extern snprintf :cc (cc/NativeCc::C) [(ptr i8) i64 (ptr i8) ...] (-> i32))
+(extern strtod :cc (cc/NativeCc::C) [(ptr i8) (ptr (ptr i8))] (-> f64))
+;;; A number as %g writes it, with so many digits.
+(defn number_digits [(x f64) (digits i64)] (-> Bytes)
+  (let [at (text/room 40)] (text/made at (cast i64 (snprintf (p/cast (ptr i8) at) 40 c"%.*g" (cast i32 digits) x)))))
+;;; The number all of a text says, as C's strtod reads it (so also 0x…), or none.
+(defn number_said [(t Bytes)] (-> i64)
+  (let [s (c-text t) (mut end) (p/cast (ptr i8) 0) x (strtod s (mut end))]
+    (if (and (> (.length t) 0) (= (p/cast i64 end) (+ (p/cast i64 s) (.length t)))) (heap/bits x) heap/ABSENT)))
+;;; The bytes with a 0 after them, as C has a text.
+(defn c-text [(t Bytes)] (-> (ptr i8))
+  (let [at (text/room (+ (.length t) 1))]
+    (text/memcpy at (.at t) (.length t))
+    (store! (p/index at (.length t)) (: 0 u8))
+    (p/cast (ptr i8) at)))
+;;; What C's printf writes for one thing, by `how` (a whole format, as "%5.2f" or "%-5s"): a number, a
+;;; whole number (`how` has an `ll`), or a text without a 0 in it.
+(defn written_number [(how Bytes) (x f64)] (-> Bytes)
+  (let [f (c-text how) n (cast i64 (snprintf (p/cast (ptr i8) 0) 0 f x)) at (text/room (+ n 1))]
+    (snprintf (p/cast (ptr i8) at) (+ n 1) f x) (text/made at n)))
+(defn written_whole [(how Bytes) (x i64)] (-> Bytes)
+  (let [f (c-text how) n (cast i64 (snprintf (p/cast (ptr i8) 0) 0 f x)) at (text/room (+ n 1))]
+    (snprintf (p/cast (ptr i8) at) (+ n 1) f x) (text/made at n)))
+(defn written_text [(how Bytes) (t Bytes)] (-> Bytes)
+  (let [f (c-text how) s (c-text t) n (cast i64 (snprintf (p/cast (ptr i8) 0) 0 f s)) at (text/room (+ n 1))]
+    (snprintf (p/cast (ptr i8) at) (+ n 1) f s) (text/made at n)))
+;;; A text of so many bytes, for whoever makes it to put them there before anyone else has it.
+(defn bytes_new [(n i64)] (-> Bytes) (when (< n 0) (panic "a text of {} bytes" n)) (text/made (text/room n) n))
+(defn bytes_put [(b Bytes) (i i64) (x i64)] (-> void) (text/byte b i) (store! (p/index (.at b) i) (cast u8 (& x 255))))
+;;; `n` bytes of `from`, from `start`, put into `to` from `i`.
+(defn bytes_copy [(to Bytes) (i i64) (from Bytes) (start i64) (n i64)] (-> void)
+  (when (or (< n 0) (or (or (< i 0) (> (+ i n) (.length to))) (or (< start 0) (> (+ start n) (.length from)))))
+    (panic "{} bytes from {} of {} do not go to {} of {}" n start (.length from) i (.length to)))
+  (text/memcpy (p/index (.at to) i) (p/index (.at from) start) n)
+  (do))
+;;; A hash of a text by at most some thirty of its bytes, so that a long one takes no longer.
+(defn text_hash_short [(t Bytes)] (-> i64)
+  (let [n (.length t) step (+ 1 (/ n 32)) (mut h) (^ 2166136261 n) (mut i) (- n 1)]
+    (while (>= i 0) (set! h (& (* (^ h (cast i64 (load (p/index (.at t) i)))) 16777619) 0xffffffff)) (set! i (- i step)))
+    (^ h (>> h 15))))
+;;; The word a value is, which is another for each object as long as both are there.
+(defn value_word [(v i64)] (-> i64) (if (heap/object? v) (p/cast i64 (heap/object v)) v))
+
+;;; ---- the program that runs -------------------------------------------------------------------------------------
+;;; Fibers (engine/fiber.coil): a new one, or one that only catches what goes wrong in it; what it gives
+;;; for a value; to give one from the fiber that runs; and the state one is in.
+(defn fiber_new [] (-> i64) (p/cast i64 (fiber/new! false)))
+(defn fiber_attempt [] (-> i64) (p/cast i64 (fiber/new! true)))
+(defn fiber_send [(f i64) (v i64)] (-> i64) (fiber/send! (fiber/fiber-of f) v))
+(defn fiber_give [(v i64)] (-> i64) (fiber/give! v))
+(defn fiber_state [(f i64)] (-> i64) (.state (fiber/fiber-of f)))
+;;; The line function `level` is at, from the innermost (1) out, of those of the fiber that runs, or 0
+;;; where there are fewer; and the file, or what its text is said to be.
+(defn line_at [(level i64)] (-> i64)
+  (let [(mut all) (program/where) line (if (and (> level 0) (<= level (len all))) (.line (get all (- level 1))) 0)] (free! (mut all)) line))
+(defn path_at [(level i64)] (-> Bytes)
+  (let [(mut all) (program/where) path (if (and (> level 0) (<= level (len all))) (program/path-of (.function (get all (- level 1)))) "")] (free! (mut all)) (text/of path)))
+;;; The function a text is as a program, said to be called `path`; or none, and then what is wrong in it.
+(defn compile [(t Bytes) (path Bytes)] (-> i64) (meaning/compile t path))
+(defn compile_error [] (-> Bytes) (meaning/refused))
+(defn collect_now [] (-> void) (heap/due!))
+(defn bytes_used [] (-> i64) (.used (heap/heap)))
+(extern exit :cc (cc/NativeCc::C) [i32] (-> void))
+(defn end_program [(status i64)] (-> void) (exit (cast i32 status)))
+(extern time :cc (cc/NativeCc::C) [(ptr i8)] (-> i64))
+(defn seconds_since_1970 [] (-> f64) (cast f64 (time (p/cast (ptr i8) 0))))
+(extern clock :cc (cc/NativeCc::C) [] (-> i64))
+(defn seconds_run [] (-> f64) (/ (cast f64 (clock)) 1000000.0))
+
+;;; ---- functions of numbers ----------------------------------------------------------------------------------------
+(extern floor :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_floor [(x f64)] (-> f64) (floor x))
+(extern ceil :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_ceil [(x f64)] (-> f64) (ceil x))
+(extern sqrt :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_sqrt [(x f64)] (-> f64) (sqrt x))
+(extern sin :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_sin [(x f64)] (-> f64) (sin x))
+(extern cos :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_cos [(x f64)] (-> f64) (cos x))
+(extern tan :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_tan [(x f64)] (-> f64) (tan x))
+(extern asin :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_asin [(x f64)] (-> f64) (asin x))
+(extern acos :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_acos [(x f64)] (-> f64) (acos x))
+(extern atan :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_atan [(x f64)] (-> f64) (atan x))
+(extern sinh :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_sinh [(x f64)] (-> f64) (sinh x))
+(extern cosh :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_cosh [(x f64)] (-> f64) (cosh x))
+(extern tanh :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_tanh [(x f64)] (-> f64) (tanh x))
+(extern exp :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_exp [(x f64)] (-> f64) (exp x))
+(extern log :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_log [(x f64)] (-> f64) (log x))
+(extern log10 :cc (cc/NativeCc::C) [f64] (-> f64))
+(defn number_log10 [(x f64)] (-> f64) (log10 x))
+(extern pow :cc (cc/NativeCc::C) [f64 f64] (-> f64))
+(defn number_pow [(x f64) (y f64)] (-> f64) (pow x y))
+(extern fmod :cc (cc/NativeCc::C) [f64 f64] (-> f64))
+(defn number_fmod [(x f64) (y f64)] (-> f64) (fmod x y))
+(extern atan2 :cc (cc/NativeCc::C) [f64 f64] (-> f64))
+(defn number_atan2 [(x f64) (y f64)] (-> f64) (atan2 x y))
+(extern srand :cc (cc/NativeCc::C) [i32] (-> void))
+(extern rand :cc (cc/NativeCc::C) [] (-> i32))
+(defn random_seed [(n i64)] (-> void) (srand (cast i32 (& n 0x7fffffff))))
+;;; From 0 to less than 1.
+(defn random [] (-> f64) (/ (cast f64 (rand)) 2147483648.0))

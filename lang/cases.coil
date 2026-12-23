@@ -116,7 +116,7 @@
   (let [n (run/inner whole) t (tree/tag n)]
     (cond
       (or (= t "number") (= t "symbol")) true
-      (= t "name") (or (has? names (tree/text n)) (or (= (tree/text n) "true") (or (= (tree/text n) "false") (= (tree/text n) "none"))))
+      (= t "name") (or (or (has? names (tree/text n)) (>= (model/kept-named (load m) (tree/text n)) 0)) (or (= (tree/text n) "true") (or (= (tree/text n) "false") (= (tree/text n) "none"))))
       (or (= t "sum") (or (= t "term") (or (= t "and") (or (= t "or") (or (= t "not") (or (= t "minus") (= t "group")))))))
         (let [(mut all) true]
           (for [part (tree/children n)] (when (not (or (tree/tag? part "plus") (tree/tag? part "times"))) (when (not (determined? m part names)) (set! all false))))
@@ -196,7 +196,7 @@
                   (format! (mut out) "(when {} " test))))
         (set! open (+ open 1))))
     (if (!= found "") (format! (mut out) "(return-from :whole {})" (if (raises? c) "-1" found))
-        (let [x (run/made! (mut s) (tree/child c 1))]
+        (let [x (do (run/tails! (mut (.tails s)) (tree/child c 1)) (run/made! (mut s) (tree/child c 1)))]
           (format! (mut out) "(site/taken! site {}) " k)
           (when (.keyed keyed)
             (format! (mut out) "(site/remember! site {} {} {} true" k key (| what whats))
@@ -211,7 +211,7 @@
 
 ;;; What a case gives, as a value: where it gives nothing, that is no value (heap/ABSENT).
 (defn gives [(s Scope) (n Node) (x Made)] (-> String)
-  (if (types/same? (.type x) (Type::Nothing)) (format (expansion-allocator) "(do {} heap/ABSENT)" (.code x)) (run/fit s n x (Type::Any))))
+  (if (or (run/never? (.type x)) (types/same? (.type x) (Type::Nothing))) (format (expansion-allocator) "(do {} heap/ABSENT)" (.code x)) (run/fit s n x (Type::Any))))
 
 ;;; The test a guard is; and what it finds is known from here on.
 (defn guard! [(s (mut Scope)) (g Node)] (-> String)

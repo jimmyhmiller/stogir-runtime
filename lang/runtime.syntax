@@ -7,7 +7,8 @@ comment Comment;
 
 File = Space @file(Item*) !.;
 Item "a declaration" = Language | Use | Grammar | Recover | Tokens | Errors | Limit | Bytecode
-     | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives | Functions;
+     | Meaning | Value | Object | Pure | Fn | Given | Op | Truth | Show | Native | Enters | Symbols | Globals | Natives | Functions
+     | Kept | Fibers | Raises | Uncaught;
 
 # ---- the language as a whole ------------------------------------------------------
 Language = @language('language' Name);
@@ -48,8 +49,20 @@ Signature = Name '(' @params(Params?) ')' @gives((':' Type)?);
 Params = Param (',' Param)*;
 Param  = @param(Name ':' Type);
 # What the engine itself does (engine/given.coil), by its name there.
-Given  = @given('given' Signature);
-Native = @native('native' Name '(' @params(Params?) ')' Body);
+# `running`: it may run functions of the program before it gives anything.
+Given  = @given('given' @running('running')? Signature);
+# Its name may be in another's: `native string.len(s)`. It may take any number at the end.
+Native = @native('native' NativeName '(' @params((NativeParam (',' NativeParam)*)?) ')' Body);
+NativeName  = @name([a-zA-Z_] Word* ('.' [a-zA-Z_] Word*)?) Space;
+NativeParam = @rest(Name '...') | Param | @operand(Name);
+# An object there is one of, made when it is first wanted, and there as long as the program is.
+Kept   = @kept('kept' Name ':' Type '=' Expr);
+# What a new fiber (engine/fiber.coil) does with the first value it is sent, and so what it gives at its end.
+Fibers = @fibers('fibers' '(' Name ')' '=' Expr);
+# What an error the runtime says is to a program that can go on after it (from its text), and what
+# a program ends with where nothing does (from the value).
+Raises   = @raises('raises' '(' Name ')' '=' Expr);
+Uncaught = @uncaught('uncaught' '(' Name ')' '=' Expr);
 # What is run where a value of the type is entered (`enter`): a Code.
 Enters = @enters('enters' '(' Name ':' Type ')' '=' Expr);
 # What a name written in the program is (`name "…"`), made once for each text.
@@ -93,13 +106,17 @@ Sum   = @sum(Term (@plus([+] | ('-' !'>')) Space Term)*);
 Term  = @term(Unary (@times([*/%&^] | '<<' | '>>') Space Unary)*);
 Unary = @minus('-' Unary) | Post;
 Post  = @post(Atom (@dot('.' Name) | @at('[' Expr ']') | @args('(' (Arg (',' Arg)*)? ')'))*);
-Arg   = @spread(Name '...') | Expr;
+# Many values: all; as many as said, with another for those there are not; at least so many; or
+# those after the first so many.
+Arg   = @spread(Post '...' (@to('to' Sum 'else' Atom) | @least('at' 'least' Sum 'else' Atom) | @past('past' Sum))?) | Expr;
 Atom "an expression" = @group('(' Expr ')')
       | @new('new' Name '{' (Init (',' Init)*)? '}')
       | @enter('enter' Post)
       | @again('again' Post)
       | @raise('error' Expr)
       | @symbol('name' String)
+      | @named('name' '(' Expr ')')
+      | @nativevalue('native' String)
       | @array('array' '[' Type ';' Expr ']')
       | @number([0-9]+ ('.' [0-9]+)?) !Word Space
       | Template | Name;

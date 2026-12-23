@@ -5,47 +5,57 @@ space Space;
 word Word;
 comment Comment;
 
-File = Space @file((Through | Once | Eval)*) !.;
+File = Space @file((Through | Once | Shape | Eval)*) !.;
 Eval "a meaning, eval node(…) = …" = @eval('eval' Node '=' Expr);
 # Nodes of these tags that have one part are, to a pattern of another tag, that part.
 Through = @through('through' Name (',' Name)*);
 # A refusal in a node of these tags is the one said of it: nothing more is, until it is done.
 Once    = @once('once' 'in' Name (',' Name)*);
 
+# A name for nodes of some shapes, for a part that is to be one of them: `last: NAME`.
+Shape   = @shape('shape' Name '=' Node ('|' Node)*);
+
 # ---- the shape of a node -------------------------------------------------------------
 Node = @node(Name '(' (Part (',' Part)*)? ')');
-Part = @all(Name '...') | @text(Quoted) | @any('_') | Node | @one(Name);
+Part = @some('_' '...') | @all(Name '...') | @text(Quoted) | @any('_' !Word) | Node | @shaped(Name ':' Name) | @one(Name);
 
 # ---- what it does ----------------------------------------------------------------------
-Expr "what it means" = @parameter('parameter') | Block | If | Return | Loop | Break | Refuse | Declare | Let | Scope | Closure | Variable | Constant | Natives
+Expr "what it means" = @parameter('parameter') | Block | If | Return | Loop | Break | Refuse | Declare | Let | Scope | Closure | Variable | Constant | Natives | Each
      | @truth('truth' '(' Expr ')') | @symbol('name' Name) | @symbol('name' String) | @global('global' Name)
      | @true('true') | @false('false') | @nil('nil')
-     | @do(Name '(' (Argument (',' Argument)*)? ')') | @child(Name);
+     | @whole([0-9]+) !Word Space | @do(Name '(' (Argument (',' Argument)*)? ')') | @child(Name);
 Argument = @spread(Name '...') | Expr;
 Block    = '{' @block((Step ';'?)*) '}';
 Step     = @spread(Name '...') | Expr;
 Scope    = @scope('scope' @within(('as' Name (',' Name)*)?) Block);
-Let      = @let('let' Name '=' Expr);
+Let      = @maps('let' Name '...' '=' Name '(' Name ')' '...') | @lets('let' Name '...' '=' Name '...') | @let('let' Name '=' Expr);
+# For each node of many, what is done with it, and with what is in the same place of each list of
+# values (`let xs... = …`), or where a list has fewer, with what is said else: `past` there is how
+# many more than the list has come before; and `nth`, how many nodes have.
+Each     = @each('for' Name 'in' Name @with((',' @list(Name 'in' Name 'else' Expr))*) Block);
 If       = @if('if' Test Block ('else' Block)?);
 Loop     = @loop('loop' Block);
-Break    = @break('break' Unless);
+Break    = @break('break' Unless) | @leave('break');
 Return   = @return('return' Expr);
 # At one part, or at the one of many parts that is so many in (from 0), if there are that many.
 Refuse   = @refuse('refuse' String 'at' (@nth(Name '[' Number ']') | Name) Unless?);
 Unless   = @unless('unless' Test) | @when('if' Test);
 # Whether there is a variable of the name in the scope there is now (declared), or one that has
-# no value yet (unset): of this function.
-Test     = @within('within' Name) | @truth('truth' '(' Expr ')') | @same('same' Name Name)
+# no value yet (unset), or one of the name anywhere (own): of this function.
+Test     = @within('within' Name) | @looping('looping') | @own('own' Variable1) | @truth('truth' '(' Expr ')') | @same('same' Name Name)
          | @declared('declared' Variable1) | @unset('unset' Variable1);
 # `declare n = e` can be named after `e`, and `declare n then e` in it too. `else` is for where
 # no scope is around it.
 Declare  = @declare('declare' Variable1 (@after('=') | @before('then')) Expr ('else' Expr)?);
 Variable = @assigned('variable' Variable1 '=' Expr ('else' Expr)?) | @variable('variable' Variable1 ('else' Expr)?);
 Variable1 = @symbol(String) | @symbol(Name);
-Closure  = @closure('closure' Name 'of' Variable1 @within(('as' Name)?) ('with' @slot(String))?);
+# `with`: the name of what it is entered with first. `taking`: the name of a parameter it has before
+# those the program names.
+Closure  = @closure('closure' Name 'of' Variable1 @within(('as' Name)?) ('with' @slot(String))? ('taking' @takes(String))?);
 # For each native function of the language: its name, the value it is, and what is done with them.
 Natives  = @natives('natives' Name Name Block);
-Constant = @constant('constant' (@number('number' '(' Name ')') | @object('new' Name '{' Name ':' Name '}')));
+# Of the text of a part: a number, an object that is that text, or what a function of the runtime makes of it.
+Constant = @constant('constant' (@literal([0-9]+) !Word Space | @made(!'new' !'number' Name '(' Name ')') | @number('number' '(' Name ')') | @object('new' Name '{' Name ':' Name '}')));
 
 String   = ["] @string(([^"\\\n] | "\\" .)*) ["] Space;
 Number   = @number([0-9]+) !Word Space;

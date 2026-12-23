@@ -46,8 +46,10 @@
   (let [a (expansion-allocator) (mut files) (list [Node]) (mut out) (StringBuilder::new a)]
     (gather! path text (notation) (mut files))
     (let [(mut m) (model/of-files files)]
-      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"stogir-runtime.engine.program\" :as program)\n(import \"stogir-runtime.engine.symbols\" :as symbols)\n(import \"stogir-runtime.engine.meaning\" :as meaning)\n(import \"stogir-runtime.engine.frames\" :as frames)\n(import \"stogir-runtime.engine.collect\" :as collect)\n(import \"stogir-runtime.engine.bytecode\" :as bytecode)\n(import \"coil.var\" :use [var-static])\n(import \"coil.cc\" :as cc)\n(import \"coil.arraylist\" :use [ArrayList])\n(import \"coil.alloc\" :use [malloc-allocator box!])\n(import \"coil.string\" :use [format StringBuilder])\n")
+      (push-str! (mut out) "(import \"coil.primitive\" :as p)\n(import \"stogir-runtime.engine.heap\" :as heap)\n(import \"stogir-runtime.engine.text\" :as text)\n(import \"stogir-runtime.engine.fail\" :as fail)\n(import \"stogir-runtime.engine.build\" :as build)\n(import \"stogir-runtime.engine.given\" :as given)\n(import \"stogir-runtime.engine.site\" :as site)\n(import \"stogir-runtime.engine.language\" :as language)\n(import \"stogir-runtime.engine.program\" :as program)\n(import \"stogir-runtime.engine.fiber\" :as fiber)\n(import \"stogir-runtime.engine.symbols\" :as symbols)\n(import \"stogir-runtime.engine.meaning\" :as meaning)\n(import \"stogir-runtime.engine.frames\" :as frames)\n(import \"stogir-runtime.engine.collect\" :as collect)\n(import \"stogir-runtime.engine.bytecode\" :as bytecode)\n(import \"coil.var\" :use [var-static])\n(import \"coil.cc\" :as cc)\n(import \"coil.arraylist\" :use [ArrayList])\n(import \"coil.alloc\" :use [malloc-allocator box!])\n(import \"coil.string\" :use [format StringBuilder])\n")
+      (run/find-runs! (mut m))
       (kinds! (mut out) m)
+      (kepts! (mut out) (mut m))
       (for [f (.functions m)] (when (not (.given f)) (push-str! (mut out) (run/function-text (mut m) f))))
       (when (>= (model/function-named m "symbol") 0)
         (push-str! (mut out) "(defn make-symbol :cc (cc/NativeCc::C) [(t heap/Bytes)] (-> i64) (let [x (fn-symbol t)] (heap/value x)))\n"))
@@ -72,14 +74,23 @@
       (push-str! (mut out) " :else (panic \"no name {} is written in the description\" i)))\n"))
     (finish! (mut out))))
 
-;;; Where the grammar recovers from an error, and what an error is at (`recover`, `tokens`).
+;;; What there is one of (`kept`), each made the first time it is wanted.
+(defn kepts! [(out (mut StringBuilder)) (m (ptr model/Model))] (-> void)
+  (let [a (expansion-allocator)]
+    (for [k (.kept (load m))]
+      (let [f (model/Function :name (format a "make-{}" (.name k)) :runs false :pure false :native false :given false :params (list [model/Param]) :gives (.type k) :body (.body k) :at (.body k))]
+        (when (run/runs? m (.body k)) (tree/fail (.body k) "what is kept is made without running the program"))
+        (push-str! (mut out) (run/function-text m f))
+        (format! (mut out) "(def the-kept-{} (var-static i64 0))\n(defn kept-{} [] (-> (ptr heap/Object))\n  (let [at (field the-kept-{} cell)]\n    (when (= (load at) 0) (let [o (fn-make-{})] (store! at (p/cast i64 o)) (heap/keep! o)))\n    (p/cast (ptr heap/Object) (load at))))\n"
+                 (.name k) (.name k) (.name k) (.name k))))))
+
+;;; Where the grammar recovers from an error, if it does, and what an error is at (`recover`, `tokens`).
 (defn recovery-text [(files (ArrayList Node)) (item Node)] (-> String)
   (let [a (expansion-allocator) (mut within) "" (mut skip) "" (mut token) ""]
     (for [f files]
       (for [r (tree/children f)]
         (when (tree/tag? r "recover") (set! within (tree/text (tree/child r 0))) (set! skip (tree/text (tree/child r 1))))
         (when (tree/tag? r "tokens") (set! token (tree/text (tree/child r 0))))))
-    (when (= within "") (tree/fail item "nothing says how the grammar recovers from an error (recover RULE after RULE)"))
     (when (= token "") (tree/fail item "nothing says what an error is at (tokens RULE)"))
     (format a "\"{}\" \"{}\" \"{}\"" within skip token)))
 ;;; The language's bytecode (`bytecode`), if it has one, as the engine has it (engine/bytecode.coil).
@@ -118,17 +129,17 @@
     (match found
       (None [] (tree/fail item "a program is refused, or fails, and nothing says what it says then (errors { … })"))
       (Some [e]
-        (do (format! (mut out) "(defn error-at [(line i64) (token String) (message String)] (-> String) {})\n" (template-text (tree/child (tree/child e 0) 0) ["line" "token" "message"]))
-            (format! (mut out) "(defn error-end [(line i64) (message String)] (-> String) {})\n" (template-text (tree/child (tree/child e 1) 0) ["line" "message"]))
-            (format! (mut out) "(defn error-bare [(line i64) (message String)] (-> String) {})\n" (template-text (tree/child (tree/child e 2) 0) ["line" "message"]))
+        (do (format! (mut out) "(defn error-at [(path String) (line i64) (token String) (message String)] (-> String) {})\n" (template-text (tree/child (tree/child e 0) 0) ["path" "line" "token" "message"]))
+            (format! (mut out) "(defn error-end [(path String) (line i64) (message String)] (-> String) {})\n" (template-text (tree/child (tree/child e 1) 0) ["path" "line" "message"]))
+            (format! (mut out) "(defn error-bare [(path String) (line i64) (message String)] (-> String) {})\n" (template-text (tree/child (tree/child e 2) 0) ["path" "line" "message"]))
             (push-str! (mut out) "(defn bare? [(message String)] (-> bool) (or false")
             (for [i (range 1 (tree/count-of (tree/child e 2)))] (format! (mut out) " (= message \"{}\")" (tree/raw (tree/child (tree/child e 2) i))))
             (push-str! (mut out) "))\n")
-            (format! (mut out) "(defn error-frame [(line i64) (name String)] (-> String) {})\n" (template-text (tree/child (tree/child e 3) 0) ["line" "name"]))
-            (format! (mut out) "(defn error-script [(line i64)] (-> String) {})\n" (template-text (tree/child (tree/child e 4) 0) ["line"]))
+            (format! (mut out) "(defn error-frame [(path String) (line i64) (name String)] (-> String) {})\n" (template-text (tree/child (tree/child e 3) 0) ["path" "line" "name"]))
+            (format! (mut out) "(defn error-script [(path String) (line i64)] (-> String) {})\n" (template-text (tree/child (tree/child e 4) 0) ["path" "line"]))
             (format! (mut out) "(const REFUSED-STATUS {})\n(const RUNTIME-STATUS {})\n" (tree/text (tree/child (tree/child e 5) 0)) (tree/text (tree/child (tree/child e 5) 1)))
-            (push-str! (mut out) "(defn say! [(all (ArrayList meaning/Said))] (-> void)\n  (for [e all]\n    (text/print-to! (: 2 i32) (text/of (cond (or (.bare e) (bare? (.message e))) (error-bare (.line e) (.message e)) (.end e) (error-end (.line e) (.message e)) :else (error-at (.line e) (.token e) (.message e))))))\n  (meaning/exit (: REFUSED-STATUS i32)))\n")
-            (push-str! (mut out) "(defn trace :cc (cc/NativeCc::C) [] (-> void)\n  (for [w (program/where)]\n    (text/print-to! (: 2 i32) (text/of (if (= (program/named (.function w)) 0) (error-script (.line w)) (error-frame (.line w) (program/name-of (.function w))))))))\n")
+            (push-str! (mut out) "(defn said-text [(path String) (e meaning/Said)] (-> String)\n  (cond (or (.bare e) (bare? (.message e))) (error-bare path (.line e) (.message e)) (.end e) (error-end path (.line e) (.message e)) :else (error-at path (.line e) (.token e) (.message e))))\n(defn say! [(path String) (all (ArrayList meaning/Said))] (-> void)\n  (for [e all] (text/print-to! (: 2 i32) (text/of (said-text path e))))\n  (meaning/exit (: REFUSED-STATUS i32)))\n")
+            (push-str! (mut out) "(defn trace :cc (cc/NativeCc::C) [] (-> void)\n  (for [w (program/where)]\n    (text/print-to! (: 2 i32) (text/of (if (= (program/named (.function w)) 0) (error-script (program/path-of (.function w)) (.line w)) (error-frame (program/path-of (.function w)) (.line w) (program/name-of (.function w))))))))\n")
             (finish! (mut out)))))))
 ;;; A template whose holes are names of these, as Coil that makes its text.
 (defn template-text [(t Node) (names (slice String))] (-> String)
@@ -156,15 +167,20 @@
     (for [f (.functions m)]
       (when (.native f)
         (format! (mut out) "(defn native-{} :cc (cc/NativeCc::C) [(w (ptr i64)) (n i64)] (-> i64) ({}" k (run/coil-name (.name f)))
-        (for [i (range 0 (len (.params f)))] (format! (mut out) " (load (p/index w {}))" i))
+        (for [i (range 0 (len (.params f)))]
+          (if (.rest (get (.params f) i))
+              (format! (mut out) " (heap/Words :at (p/index w {}) :count (- n {}))" i i)
+              (format! (mut out) " (load (p/index w {}))" i)))
         (push-str! (mut out) "))\n")
-        (format! (mut texts) " (= k {}) \"{}\"" k (.name f))
-        (format! (mut words) " (= k {}) (heap/value (fn-native_value (heap/object (symbols/named (fnptr-of make-symbol) (text/of \"{}\"))) {} (program/native (fnptr-of native-{}))))" k (.name f) (len (.params f)) k)
+        (format! (mut texts) " (= k {}) \"{}\"" k (sub (.name f) 7 (len (.name f))))
+        (format! (mut words) " (= k {}) (heap/value (fn-native_value (heap/object (symbols/named (fnptr-of make-symbol) (text/of \"{}\"))) {} (program/native (fnptr-of native-{}))))" k (sub (.name f) 7 (len (.name f))) (let [n (len (.params f))] (if (and (> n 0) (.rest (get (.params f) (- n 1)))) (- n 1) n)) k)
         (set! k (+ k 1))))
     (when (and (> k 0) (< (model/function-named m "native_value") 0))
       (primitive/error "there are native functions, and nothing says what one is to a program (natives)"))
     (format! (mut out) "(const NATIVES {})\n(defn native-text [(k i64)] (-> String) (cond{} :else (panic \"there is no such native function\")))\n" k (finish! (mut texts)))
-    (format! (mut out) "(defn native-word [(k i64)] (-> i64) (cond{} :else (panic \"there is no such native function\")))\n" (finish! (mut words)))))
+    ; Each is one value, made the first time it is wanted.
+    (format! (mut out) "(defn native-made [(k i64)] (-> i64) (cond{} :else (panic \"there is no such native function\")))\n" (finish! (mut words)))
+    (format! (mut out) "(defstruct Native-values [(all (ptr i64))])\n(def native-values (var-static Native-values (zeroed Native-values)))\n(defn native-word [(k i64)] (-> i64)\n  (let [n (field native-values cell)]\n    (when (= (p/cast i64 (.all n)) 0)\n      (set! (.all n) (p/cast (ptr i64) (heap/memory! (* 8 (+ NATIVES 1)))))\n      (for [j (range 0 NATIVES)] (store! (p/index (.all n) j) 0)))\n    (let [at (p/index (.all n) k)]\n      (when (= (load at) 0) (let [v (native-made k)] (store! at v) (heap/keep! (heap/object v))))\n      (load at))))\n")))
 
 ;;; A program of the language, from its text to what it does: parsed by the grammar, made into
 ;;; functions by the meanings, and run.
@@ -174,19 +190,19 @@
     (when (= grammar "") (tree/fail item "the meanings are of the nodes of a grammar, and the language has none (grammar \"…\")"))
     (for [o ["Closure" "Capture" "Cell" "Captured" "GetCell" "SetCell"]]
       (when (< (model/operation-named m o) 0)
-        (tree/fail item (format a "the engine makes functions and cells with operations of the language, and there is no {} (see lox/values.rt)" o))))
+        (tree/fail item (format a "the engine makes functions and cells with operations of the language, and there is no {} (engine/meaning.coil says what each does)" o))))
     (when (< (model/constant-named m "Nil") 0) (tree/fail item "a meaning's nil is the value's constant Nil, and there is none"))
     (when (< (model/function-named m "symbol") 0) (tree/fail item "the meanings name names, and nothing says what a name is (symbols)"))
     (when (< (model/function-named m "function_of") 0) (tree/fail item "the meanings make functions, and nothing says what one is (functions)"))
     (format! (mut out) "(const GRAMMAR \"{}\")\n(const meaning-nil {})\n" (escaped (tree/load-text grammar from)) (run/constant-code (model/constant-named m "Nil")))
     (push-str! (mut out) "(defn meaning-name [(t String)] (-> i64) (symbols/named (fnptr-of make-symbol) (text/of t)))\n")
-    (let [f (get (.functions (load m)) (model/function-named m "function_of")) (mut given) (StringBuilder::new a) ps ["code" "name" "arity"]]
-      (for [i (range 0 3)]
+    (let [f (get (.functions (load m)) (model/function-named m "function_of")) (mut given) (StringBuilder::new a) ps ["code" "name" "arity" "kind"]]
+      (for [i (range 0 (len (.params f)))]
         (let [t (.type (get (.params f) i))]
           (format! (mut given) " {}" (match t
                                        (model/Type::Maybe [_] (format a "(heap/object-or-none {})" (get ps i)))
                                        (_ (if (types/reference? t) (format a "(heap/object {})" (get ps i)) (get ps i)))))))
-      (format! (mut out) "(defn make-function :cc (cc/NativeCc::C) [(code i64) (name i64) (arity i64)] (-> i64) {})\n"
+      (format! (mut out) "(defn make-function :cc (cc/NativeCc::C) [(code i64) (name i64) (arity i64) (kind i64)] (-> i64) {})\n"
                (if (types/reference? (.gives f)) (format a "(heap/value (fn-function_of{}))" (finish! (mut given))) (format a "(fn-function_of{})" (finish! (mut given))))))
     (when (>= (model/function-named m "global") 0)
       (push-str! (mut out) "(defn make-global :cc (cc/NativeCc::C) [(t heap/Bytes)] (-> i64) (heap/value (fn-global (heap/object (symbols/named (fnptr-of make-symbol) t)))))\n")
@@ -195,8 +211,23 @@
     (push-str! (mut out) (meanings/meanings-text m path from))
     (push-str! (mut out) (errors-text files item))
     (push-str! (mut out) (bytecode-text m files))
-    (push-str! (mut out) "(defn meaning-pass [(source (ptr meaning/Source)) (captured (ArrayList bool)) (first bool)] (-> (ptr meaning/Compiling))\n  (let [c (meaning/compiling (meaning-operations) (meaning-format) captured first)]\n    (meaning/begin! c \"script\" 0 \"script\" \"\" (meaning/no-names))\n    (mean c (meaning/root source))\n    c))\n")
-    (format! (mut out) "(defn run-program [(path String) (text String) (way i64)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds))\n  (program/start! (language))\n  (when (bytecode-said?) (program/bytecode! (load (meaning-format)) way))\n{}  (fail/failing! (fnptr-of trace) RUNTIME-STATUS)\n  (let [source (meaning/parse GRAMMAR (meaning-through) (meaning-once) {} path text)]\n    (when (meaning/broken? source) (say! (meaning/syntax-said source)))\n    (let [one (meaning-pass source (meaning/no-captured) true) two (meaning-pass source (meaning/captured-of one) false)]\n      (when (meaning/refused? two) (say! (meaning/refused-said source two)))\n      (meaning/run! two))))\n" (limit-text files) (recovery-text files item))
+    (push-str! (mut out) "(defn meaning-pass [(source (ptr meaning/Source)) (kind String) (captured (ArrayList bool)) (first bool)] (-> (ptr meaning/Compiling))\n  (let [c (meaning/compiling (meaning-operations) (meaning-format) captured first (.path source))]\n    (meaning/begin! c \"script\" 0 kind \"\" \"\" [\"\"])\n    (mean c (meaning/root source))\n    c))\n")
+    ; The code of a text, or 0 and what is wrong in it.
+    (format! (mut out) "(defn code-of-text [(path String) (text String) (kind String) (said (mut (ArrayList meaning/Said)))] (-> i64)\n  (let [source (meaning/parse GRAMMAR (meaning-through) (meaning-once) {} path text)]\n    (if (meaning/broken? source)\n        (do (for [e (meaning/syntax-said source)] (push! (mut said) e)) 0)\n        (let [one (meaning-pass source kind (meaning/no-captured) true) two (meaning-pass source kind (meaning/captured-of one) false)]\n          (if (meaning/refused? two)\n              (do (for [e (meaning/refused-said source two)] (push! (mut said) e)) 0)\n              (meaning/script! two))))))\n" (recovery-text files item))
+    ; The same for a program that runs: the function it is, or none.
+    (push-str! (mut out) "(defn compile-later :cc (cc/NativeCc::C) [(t heap/Bytes) (path heap/Bytes)] (-> i64)\n  (let [(mut said) (ArrayList::new [meaning/Said] (malloc-allocator)) name (text/as-string path) code (code-of-text name (text/as-string t) \"chunk\" (mut said))]\n    (if (= code 0) (do (meaning/refused! (said-text name (get said 0))) heap/ABSENT) (make-function code 0 0 (meaning-name \"chunk\")))))\n")
+    (push-str! (mut out) "(defn run-script :cc (cc/NativeCc::C) [(code i64)] (-> i64) (meaning/run! code meaning-nil))\n")
+    (let [(mut starts) (StringBuilder::new a) m (load m)]
+      (when (!= (>= (model/function-named m "raises") 0) (>= (model/function-named m "uncaught") 0)) (tree/fail item "a language that says what an error is to a program says also what one ends with (raises, uncaught)"))
+      (when (>= (model/function-named m "raises") 0)
+        (push-str! (mut out) "(defn raises-now :cc (cc/NativeCc::C) [(t heap/Bytes)] (-> i64) (fn-raises t))\n(defn uncaught-now :cc (cc/NativeCc::C) [(v i64)] (-> heap/Bytes) (fn-uncaught v))\n")
+        (push-str! (mut starts) "  (fail/raising! (fnptr-of raises-now) (fnptr-of uncaught-now))\n"))
+      (when (>= (model/function-named m "fibers") 0)
+        (when (< (model/function-named m "raises") 0) (tree/fail item "what goes wrong in a fiber is a value, and nothing says which (raises)"))
+        (push-str! (mut out) "(defn fibers-now :cc (cc/NativeCc::C) [(v i64)] (-> i64) (fn-fibers v))\n")
+        (push-str! (mut starts) "  (fiber/start! (fnptr-of fibers-now) (fnptr-of run-script))\n"))
+      (format! (mut starts) "  (meaning/later! (fnptr-of compile-later))\n  (let [(mut said) (ArrayList::new [meaning/Said] (malloc-allocator)) code (code-of-text path text \"script\" (mut said))]\n    (when (= code 0) (say! path said))\n    ({} code)\n    0))\n" (if (>= (model/function-named m "fibers") 0) "fiber/run-script!" "run-script"))
+    (format! (mut out) "(defn run-program [(path String) (text String) (way i64)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds))\n  (program/start! (language))\n  (when (bytecode-said?) (program/bytecode! (load (meaning-format)) way))\n{}  (fail/failing! (fnptr-of trace) RUNTIME-STATUS)\n{}" (limit-text files) (finish! (mut starts))))
     (finish! (mut out))))
 (defn escaped [(text String)] (-> String)
   (let [(mut out) (StringBuilder::new (expansion-allocator))]

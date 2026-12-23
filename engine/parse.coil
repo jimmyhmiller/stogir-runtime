@@ -12,6 +12,11 @@
 (import "coil.arraylist" :use [ArrayList])
 (import "coil.langkit.peg" :as peg :use [Op Node Tree])
 (import "coil.langkit.source" :use [Span])
+(import "coil.slice" :use [subslice])
+
+;;; Some of a program's text, which is bytes: nothing says that they are UTF-8, or that a piece ends
+;;; where one of its characters does.
+(defn piece [(text String) (lo i64) (hi i64)] (-> String) (cast String (subslice (cast (slice u8) text) lo hi)))
 
 ;;; An error at a place of the text. `token` is what is there, "" at its end; `bare` where no
 ;;; token is there, and the message is the label of the rule that says what one is.
@@ -38,8 +43,9 @@
     (for [i (range 0 (len (.rules g)))] (when (= (.name (get (.rules g) i)) name) (set! found i)))
     (when (< found 0) (panic "the grammar has no rule {}" name))
     found))
+;;; Where the language says nowhere (`within` is ""), nothing more is said after the first error.
 (defn recovery [(g peg/Grammar) (within String) (skip String) (token String)] (-> Recovery)
-  (Recovery :within (rule-named g within) :skip (rule-named g skip) :token (rule-named g token)))
+  (Recovery :within (if (= within "") -1 (rule-named g within)) :skip (if (= within "") -1 (rule-named g skip)) :token (rule-named g token)))
 
 ;;; ---- running the tables ----------------------------------------------------------------------
 (defn token! [(s (mut State)) (start i64)] (-> void)
@@ -147,7 +153,7 @@
           (set! (.len (.nodes s)) size)
           (set! (.last s) last)
           (if matched
-              (Error :at at :message message :token (sub (.input s) at hi) :end false :bare false)
+              (Error :at at :message message :token (piece (.input s) at hi) :end false :bare false)
               (Error :at at :message (.label (get (.rules (.g s)) r)) :token "" :end false :bare true))))))
 
 ;;; From the last token, or from here where that passes over no more than what is behind.
@@ -196,14 +202,14 @@
   (let [a (malloc-allocator)
         (mut s) (State :g g :input input :pos lo :nodes (ArrayList::new [Node] a) :recovery r :testing 1 :spacing 0 :last lo
                        :quiet false :errors (ArrayList::new [Error] a) :quiet-at (ArrayList::new [i64] a) :depth 0)
-        (mut found) (Last :at lo :text (sub input lo hi)) (mut going) true]
+        (mut found) (Last :at lo :text (piece input lo hi)) (mut going) true]
     (while going
       (when (>= (.space g) 0) (run! (.body (get (.rules g) (.space g))) (mut s)))
       (if (>= (.pos s) hi)
           (set! going false)
           (let [start (.pos s)]
             (if (run! (.body (get (.rules g) (.token r))) (mut s))
-                (set! found (Last :at start :text (sub input start (.pos s))))
+                (set! found (Last :at start :text (piece input start (.pos s))))
                 (set! (.pos s) (+ start 1))))))
     (free! (mut (.nodes s)))
     found))

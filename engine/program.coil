@@ -7,6 +7,7 @@
 (module stogir-runtime.engine.program)
 (import "coil.alloc" :use [malloc-allocator box!])
 (import "coil.primitive" :as p)
+(import "coil.math" :use [min max])
 (import "coil.cc" :as cc)
 (import "coil.var" :use [var-static])
 (import "native-backend.jit.code" :as code)
@@ -44,11 +45,48 @@
 (const REMADE 4)
 
 ;;; `depth`: how many functions are entered and not returned from; at most `limit`, unless that is 0.
-(defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64)) (depth i64) (limit i64) (beyond heap/Bytes) (left i64) (wanted i64)
+;;; `words`: values that are given (to a function, a native one or an operation), one after another, of
+;;; which those below `top` are still wanted.
+(defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64)) (top i64) (depth i64) (limit i64) (beyond heap/Bytes) (left i64) (wanted i64)
                     (way i64) (format (ptr bytecode/Format)) (warm i64) (hot i64) (soon bool)])
 (def the-program (var-static Program (zeroed Program)))
 (defn program [] (-> (ptr Program)) (field the-program cell))
-(const WORDS 512)
+(const WORDS 262144)
+;;; What of this is a fiber's own (engine/fiber.coil).
+(defstruct Own [(words (ptr i64)) (top i64) (depth i64)])
+(defn own-new [] (-> Own) (Own :words (p/cast (ptr i64) (heap/memory! (* 8 WORDS))) :top 0 :depth 0))
+(defn own [] (-> Own) (let [p (program)] (Own :words (.words p) :top (.top p) :depth (.depth p))))
+(defn own! [(o Own)] (-> void) (let [p (program)] (set! (.words p) (.words o)) (set! (.top p) (.top o)) (set! (.depth p) (.depth o))))
+;;; Those that are given and still wanted, for the collector.
+(defn given-now [] (-> (slice i64)) (let [p (program)] (slice::new (.words p) (.top p))))
+
+;;; ---- given ---------------------------------------------------------------------------------------------
+;;; Values put one after another from `given-at`, and then given: to a function of the program
+;;; (`enter-given!`), a native one (`native-given!`), or as they are (`given-words`), till `given-back!`.
+(defn given-at [] (-> i64) (.top (program)))
+(defn give! [(v i64)] (-> void)
+  (let [p (program)]
+    (when (>= (.top p) WORDS) (fail/stop! (.beyond p)))
+    (store! (p/index (.words p) (.top p)) v)
+    (set! (.top p) (+ (.top p) 1))))
+(defn give-some! [(w Words) (from i64) (to i64)] (-> void) (for [i (range from to)] (give! (heap/word-at w i))))
+(defn give-all! [(w Words)] (-> void) (give-some! w 0 (.count w)))
+(defn give-past! [(w Words) (n i64)] (-> void) (when (< n (.count w)) (give-some! w n (.count w))))
+(defn give-to! [(w Words) (n i64) (fill i64)] (-> void)
+  (give-some! w 0 (min n (.count w)))
+  (for [_ (range (min n (.count w)) n)] (give! fill)))
+(defn give-least! [(w Words) (n i64) (fill i64)] (-> void) (give-to! w (max n (.count w)) fill))
+(defn given-words [(base i64)] (-> Words) (let [p (program)] (heap/Words :at (p/index (.words p) base) :count (- (.top p) base))))
+(defn given-back! [(base i64)] (-> void) (set! (.top (program)) base))
+;;; A function takes what it is given before it does anything else, so it is wanted no more here.
+(defn enter-given! [(word i64) (base i64)] (-> i64)
+  (let [p (program) n (- (.top p) base)]
+    (set! (.top p) base)
+    (enter-with! p (code-of word) word (p/index (.words p) base) n)))
+(defn native-given! [(word i64) (base i64)] (-> i64)
+  (let [p (program) f (p/cast (fnptr (cc/NativeCc::C) [(ptr i64) i64] i64) (p/cast (ptr i8) word)) r (f (p/index (.words p) base) (- (.top p) base))]
+    (set! (.top p) base)
+    r))
 
 (defn start! [(l Language)] (-> void)
   (let [p (program)]
@@ -58,7 +96,7 @@
                       (p/cast u64 (p/cast (ptr i8) (fnptr-of resume))) (p/cast u64 (field p left)) (p/cast u64 (field p wanted))
                       (fnptr-of inlinable))
     (set! (.left p) -1)
-    (set! (.words p) (p/cast (ptr i64) (heap/memory! (* 8 WORDS))))
+    (own! (own-new))
     (set! (.way p) COMPILED)
     (set! (.warm p) (if (.soon p) 0 WARM))
     (set! (.hot p) (if (.soon p) 1 HOT))
@@ -96,12 +134,11 @@
 ;;; What function `word` gives, entered with `first` and then `rest`. Each function counts itself
 ;;; as entered (`depth`), as compiled code does it where it is called straight from compiled code.
 (defn enter! [(word i64) (first (slice i64)) (rest Words)] (-> i64)
-  (let [p (program) c (code-of word) n (+ (len first) (.count rest))]
+  (let [p (program) base (.top p)]
     (when (not (.started p)) (panic "a function is entered before the program has begun"))
-    (when (> n WORDS) (panic "a function is entered with {} words, and at most {} can be given" n WORDS))
-    (for [i (range 0 (len first))] (store! (p/index (.words p) i) (get first i)))
-    (for [i (range 0 (.count rest))] (store! (p/index (.words p) (+ (len first) i)) (heap/word-at rest i)))
-    (enter-with! p c word (.words p) n)))
+    (for [x first] (give! x))
+    (give-all! rest)
+    (enter-given! word base)))
 (defn enter-with! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (words (ptr i64)) (n i64)] (-> i64)
   (when (!= n (.params (.function c))) (panic "{} is entered with {} words, and takes {}" (.name (.function c)) n (.params (.function c))))
   (set! (.entries c) (+ (.entries c) 1))
@@ -167,7 +204,7 @@
     (frames/entered! was)
     r))
 (defn interpreted! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (words (ptr i64))] (-> i64)
-  (when (and (> (.limit p) 0) (>= (.depth p) (.limit p))) (fail/stop! (.beyond p)))
+  (when (or (and (> (.limit p) 0) (>= (.depth p) (.limit p))) (not (interpret/room? (.places (.function c))))) (fail/stop! (.beyond p)))
   (set! (.depth p) (+ (.depth p) 1))
   (as-bytecode! p c word words -1 false))
 ;;; Function `c` as bytecode, from the start (`from` -1) or from an instruction with the words of all
@@ -251,13 +288,13 @@
 ;;; The word of a function's name to the language, or 0 where it has none.
 (defn named [(word i64)] (-> i64) (.named (.function (code-of word))))
 (defn name-of [(word i64)] (-> String) (.name (.function (code-of word))))
+(defn path-of [(word i64)] (-> String) (.path (.function (code-of word))))
 
 ;;; A function of the runtime that a language gives its programs, as a word: what it gives for its
 ;;; arguments, which are words.
 (defn native [(f (fnptr (cc/NativeCc::C) [(ptr i64) i64] i64))] (-> i64) (p/cast i64 (p/cast (ptr i8) f)))
 (defn native! [(word i64) (first (slice i64)) (rest Words)] (-> i64)
-  (let [p (program) n (+ (len first) (.count rest))]
-    (when (> n WORDS) (panic "a native function is given {} words, and at most {} can be" n WORDS))
-    (for [i (range 0 (len first))] (store! (p/index (.words p) i) (get first i)))
-    (for [i (range 0 (.count rest))] (store! (p/index (.words p) (+ (len first) i)) (heap/word-at rest i)))
-    (let [f (p/cast (fnptr (cc/NativeCc::C) [(ptr i64) i64] i64) (p/cast (ptr i8) word))] (f (.words p) n))))
+  (let [base (given-at)]
+    (for [x first] (give! x))
+    (give-all! rest)
+    (native-given! word base)))

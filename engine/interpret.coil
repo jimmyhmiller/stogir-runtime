@@ -1,10 +1,11 @@
 ;;; Bytecode (engine/bytecode.coil) run: the lowest tier, as a language's bytecode says it is.
 ;;;
-;;; Each function's places are words of one stack, above those of what called it, with room above
-;;; them for the operands of what it does. An operation is done by the runtime, which remembers at
+;;; Each function's places are words of one stack (each fiber has its own), above those of what called
+;;; it, with room above them for the operands of what it does. An operation is done by the runtime, which remembers at
 ;;; its site what it found, as the first compiled code does it.
 (module stogir-runtime.engine.interpret)
 (import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
 (import "coil.var" :use [var-static])
 (import "stogir-runtime.engine.heap" :as heap)
 (import "stogir-runtime.engine.bytecode" :as bytecode :use [Chunk Format])
@@ -12,7 +13,7 @@
 
 ;;; As many words as all the places of all functions there are at once can take; and the room
 ;;; above a function's places for an operation's operands (one byte counts them).
-(const WORDS 1048576)
+(const WORDS 4194304)
 (const ROOM 256)
 ;;; `hot`: the instruction of the IR where the loop that ran last went round as often as it was to
 ;;; (`run`), and `until`, the one that jumps back to it, and `places`, the words of its places; or -1.
@@ -23,6 +24,15 @@
     (when (= (p/cast i64 (.words s)) 0) (set! (.words s) (p/cast (ptr i64) (heap/memory! (* 8 WORDS)))))
     s))
 
+;;; What of this is a fiber's own: its words, which take no memory till they are used.
+(defstruct Own [(words (ptr i64)) (top i64)])
+(defn own-new [] (-> Own) (Own :words (p/cast (ptr i64) 0) :top 0))
+(defn own [] (-> Own) (let [s (field the-stack cell)] (Own :words (.words s) :top (.top s))))
+(defn own! [(o Own)] (-> void) (let [s (field the-stack cell)] (set! (.words s) (.words o)) (set! (.top s) (.top o))))
+(extern free :cc (cc/NativeCc::C) [(ptr i8)] (-> void))
+(defn free-own! [(o Own)] (-> void) (when (!= (p/cast i64 (.words o)) 0) (free (p/cast (ptr i8) (.words o)))))
+;;; Whether there is room for one more function of so many places.
+(defn room? [(places i64)] (-> bool) (<= (+ (.top (stack)) places ROOM) WORDS))
 ;;; Where the loop that stopped the last run is, or -1; which is no more once it is taken.
 (defn taken! [] (-> i64) (let [s (stack) at (.hot s)] (set! (.hot s) -1) at))
 (defn places [] (-> (ptr i64)) (.places (stack)))
@@ -42,7 +52,7 @@
         (mut ip) 0 (mut result) heap/ABSENT]
     (set! (.hot s) -1)
     (when (> (+ base places ROOM) WORDS) (panic "the bytecode's stack is full: {} words" WORDS))
-    (set! (.top s) (+ base places ROOM))
+    (set! (.top s) (+ base places))
     (for [k (range 0 places)] (store! (p/index at k) (if (or (< k (.params c)) (>= from 0)) (load (p/index words k)) heap/ABSENT)))
     (set! ip (if (>= from 0) (get (.starts c) from) 0))
     (frames/words! activation at places)
@@ -85,6 +95,7 @@
                         :else (do (store! (p/index x j) (load (p/index at (read c k pw)))) (set! k (+ k pw)))))
                 ; What the collector finds: the places, and the operands of what is done.
                 (frames/at! activation ip (+ places n))
+                (set! (.top s) (+ base places n))
                 ; Called as compiled code calls it, from no frame of compiled code.
                 (let [v (operate (: 0 u64) o site x n)]
                   (store! (p/index at to) v))

@@ -47,6 +47,14 @@
     (when (< found 0) (panic "a frame is of code that is not known"))
     (get (.known f) found)))
 
+;;; What of this is a fiber's own (engine/fiber.coil): its calls of the runtime, and its functions.
+(defstruct Own [(records (ArrayList u64)) (stack stack/Stack) (activations (ArrayList Activation))])
+(defn own-new [] (-> Own) (Own :records (ArrayList::new [u64] (malloc-allocator)) :stack (stack/stack) :activations (ArrayList::new [Activation] (malloc-allocator))))
+(defn own [] (-> Own) (let [f (frames)] (Own :records (.records f) :stack (.stack f) :activations (.activations f))))
+(defn own! [(o Own)] (-> void)
+  (let [f (frames)] (set! (.records f) (.records o)) (set! (.stack f) (.stack o)) (set! (.activations f) (.activations o))))
+(defn free-own! [(o (ptr Own))] (-> void) (free! (field o records)) (stack/free-stack! (field o stack)) (free! (field o activations)))
+
 (defn from! [(record u64)] (-> void) (push! (field (frames) records) record))
 (defn back! [] (-> void) (pop! (field (frames) records)) (do))
 ;;; The record of the runtime's innermost call, or 0 where there is none or it is not from compiled

@@ -20,10 +20,11 @@
 (defstruct Instruction [(op i64) (to i64) (a i64) (b i64) (word i64) (args (ArrayList i64)) (site (ptr i64)) (line i64)])
 ;;; The first `params` places are what it is given. `named` is the word of its name to the
 ;;; language, if it has one; `line` is what is made next is of.
-(defstruct Function [(name String) (params i64) (places i64) (code (ArrayList Instruction)) (named i64) (line i64)])
+;;; `path` is the file it is in, or what else its text is said to be.
+(defstruct Function [(name String) (path String) (params i64) (places i64) (code (ArrayList Instruction)) (named i64) (line i64)])
 
 (defn function [(name String) (params i64)] (-> Function)
-  (Function :name name :params params :places params :code (ArrayList::new [Instruction] (malloc-allocator)) :named 0 :line 0))
+  (Function :name name :path "" :params params :places params :code (ArrayList::new [Instruction] (malloc-allocator)) :named 0 :line 0))
 (defn none [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
 (defn instruction [(op i64) (to i64) (a i64) (b i64)] (-> Instruction)
   (Instruction :op op :to to :a a :b b :word 0 :args (none) :site (site/none) :line 0))

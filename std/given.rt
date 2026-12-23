@@ -5,3 +5,62 @@ given number_text(x: Float): Bytes
 given print(text: Bytes)
 # FNV-1a, as clox hashes a string.
 given text_hash(text: Bytes): Int
+
+# ---- numbers and texts ---------------------------------------------------------------------------
+# A number as %g writes it with so many digits; and the number a text says, or none.
+given number_digits(x: Float, digits: Int): Bytes
+given number_said(text: Bytes): Value?
+# What C's printf writes of one thing, for a whole format of it.
+given written_number(how: Bytes, x: Float): Bytes
+given written_whole(how: Bytes, x: Int): Bytes
+given written_text(how: Bytes, x: Bytes): Bytes
+# A text that is still being made: so many bytes, one put, and some of another text put.
+given bytes_new(count: Int): Bytes
+given bytes_put(to: Bytes, at: Int, byte: Int)
+given bytes_copy(to: Bytes, at: Int, from: Bytes, start: Int, count: Int)
+# A hash by at most some thirty of a text's bytes.
+given text_hash_short(text: Bytes): Int
+# The word a value is: another for each object there is.
+given value_word(v: Value): Int
+
+# ---- the program that runs -------------------------------------------------------------------------
+# Fibers (engine/fiber.coil). In an attempt, what goes wrong is caught, and what gives, gives from
+# the fiber it was made in. States: 0 new, 1 waiting, 2 running, 3 sending, 4 ended, 5 failed.
+given fiber_new(): Fiber
+given fiber_attempt(): Fiber
+given running fiber_send(f: Fiber, v: Value): Value
+given running fiber_give(v: Value): Value
+given fiber_state(f: Fiber): Int
+# Where the `level`th function from the innermost (1) out is: a line, or 0 if there are fewer; a file.
+given line_at(level: Int): Int
+given path_at(level: Int): Bytes
+# The function a text is as a program, or none; and then what is wrong in it.
+given compile(text: Bytes, path: Bytes): Value?
+given compile_error(): Bytes
+given collect_now()
+given bytes_used(): Int
+given end_program(status: Int)
+given seconds_since_1970(): Float
+given seconds_run(): Float
+
+# ---- functions of numbers ----------------------------------------------------------------------------
+given number_floor(x: Float): Float
+given number_ceil(x: Float): Float
+given number_sqrt(x: Float): Float
+given number_sin(x: Float): Float
+given number_cos(x: Float): Float
+given number_tan(x: Float): Float
+given number_asin(x: Float): Float
+given number_acos(x: Float): Float
+given number_atan(x: Float): Float
+given number_sinh(x: Float): Float
+given number_cosh(x: Float): Float
+given number_tanh(x: Float): Float
+given number_exp(x: Float): Float
+given number_log(x: Float): Float
+given number_log10(x: Float): Float
+given number_pow(x: Float, y: Float): Float
+given number_fmod(x: Float, y: Float): Float
+given number_atan2(x: Float, y: Float): Float
+given random_seed(n: Int)
+given random(): Float
