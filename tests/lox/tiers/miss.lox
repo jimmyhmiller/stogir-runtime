@@ -1,0 +1,16 @@
+// Better code that meets a case it was not made for goes on as bytecode, and fails there.
+fun boom(x) { return x - 1; } // expect runtime error: Operands must be numbers.
+fun add(a, b) {
+  var s = a + b;
+  if (s == "ab") return boom(s);
+  return s;
+}
+fun loop(n) {
+  var t = 0;
+  for (var i = 0; i < n; i = i + 1) t = t + add(i, 1);
+  return t;
+}
+print loop(500); // expect: 125250
+print loop(500); // expect: 125250
+print add("a", "c"); // expect: ac
+print add("a", "b");

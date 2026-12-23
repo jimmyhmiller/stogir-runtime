@@ -44,7 +44,7 @@
 (const REMADE 4)
 
 ;;; `depth`: how many functions are entered and not returned from; at most `limit`, unless that is 0.
-(defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64)) (depth i64) (limit i64) (beyond heap/Bytes) (left i64)
+(defstruct Program [(started bool) (compiler compile/Compiler) (words (ptr i64)) (depth i64) (limit i64) (beyond heap/Bytes) (left i64) (wanted i64)
                     (way i64) (format (ptr bytecode/Format)) (warm i64) (hot i64) (soon bool)])
 (def the-program (var-static Program (zeroed Program)))
 (defn program [] (-> (ptr Program)) (field the-program cell))
@@ -55,7 +55,7 @@
     (set! (.compiler p) (compile/compiler l))
     (compile/program! (field p compiler) (p/cast u64 (field p depth)) (field p limit)
                       (p/cast u64 (p/cast (ptr i8) (fnptr-of overflow))) (p/cast u64 (p/cast (ptr i8) (fnptr-of entered)))
-                      (p/cast u64 (p/cast (ptr i8) (fnptr-of resume))) (p/cast u64 (field p left)))
+                      (p/cast u64 (p/cast (ptr i8) (fnptr-of resume))) (p/cast u64 (field p left)) (p/cast u64 (field p wanted)))
     (set! (.left p) -1)
     (set! (.words p) (p/cast (ptr i64) (heap/memory! (* 8 WORDS))))
     (set! (.way p) COMPILED)
@@ -113,9 +113,10 @@
 ;;; function goes on as bytecode from instruction `at`, with the words of its places, in place of
 ;;; that code, whose frame stays till it gives what this gives. Counted, so that the function's code
 ;;; is made again where that comes often, from the start the next time it is entered.
-(defn resume :cc (cc/NativeCc::C) [(record u64) (words (ptr i64)) (at i64) (word i64)] (-> i64)
+(defn resume :cc (cc/NativeCc::C) [(record u64) (words (ptr i64)) (at i64) (wanted (ptr u64)) (word i64)] (-> i64)
   (frames/from! record)
   (let [c (code-of word) p (program)]
+    (compile/unwanted! words (.places (.function c)) wanted)
     (missed! p c)
     (let [r (as-bytecode! p c word words at true)] (frames/back!) r)))
 (defn missed! [(p (ptr Program)) (c (ptr Compiled))] (-> void)
@@ -182,6 +183,7 @@
               (if (< left 0)
                   (do (set! r v) (set! going false))
                   (do (when (and (>= left at) (<= left until)) (missed-loop! c at))
+                      (compile/unwanted! places (.places (.function c)) (p/cast (ptr u64) (.wanted p)))
                       (frames/interpreted! activation)
                       (set! r (interpret/run (.format p) (field c chunk) places activation hot left))))))))
     (frames/deactivate!)

@@ -1,0 +1,19 @@
+// Objects of many sizes made and let go, so that free cells are used again and made one.
+class Box { init(v) { this.v = v; } }
+var kept = nil;
+var sum = 0;
+var three = 0;
+var thousand = 0;
+for (var i = 0; i < 30000; i = i + 1) {
+  var b = Box(i);
+  var t = "n" + "m";
+  three = three + 1;
+  if (three == 3) { three = 0; t = t + t + t + t; }
+  thousand = thousand + 1;
+  if (thousand == 1000) { thousand = 0; kept = Box(kept); }
+  sum = sum + b.v;
+}
+var n = 0;
+while (kept != nil) { n = n + 1; kept = kept.v; }
+print sum; // expect: 4.49985e+08
+print n; // expect: 30

@@ -1,0 +1,13 @@
+// Texts too large to share a chunk, each a chunk of its own, made and let go.
+var keep = "";
+for (var round = 0; round < 12; round = round + 1) {
+  var s = "x";
+  for (var i = 0; i < 19; i = i + 1) s = s + s;
+  if (round == 3) keep = s + "!";
+  var t = "";
+  for (var j = 0; j < 500; j = j + 1) t = t + "ab";
+  if (round == 11) print s + "!" == keep; // expect: true
+}
+print keep == keep; // expect: true
+var a = "a"; for (var i = 0; i < 18; i = i + 1) a = a + a;
+print a == a + ""; // expect: true

@@ -6,6 +6,12 @@
 ;;; Objects, and the bytes and buffers they hold (blocks), are let go when nothing has them: a
 ;;; collector (engine/collect.coil) marks what can be reached, and the rest is swept. A block is
 ;;; held by its address, so bytes and buffers are whole blocks and may be had by several objects.
+;;;
+;;; Both are cells of the heap's own memory: chunks, each cells one after another, every cell a
+;;; word that says its size and what it is, and then what is in it. Where cells are let go, those
+;;; next to each other become one free cell, and free cells are kept by size for what is made
+;;; next. Bytes that are no cell (what the description itself has written) are no block of the
+;;; heap's, and only blocks are let go.
 (module stogir-runtime.engine.heap)
 (import "coil.alloc" :use [malloc-allocator])
 (import "coil.arraylist" :use [ArrayList])
@@ -13,12 +19,11 @@
 (import "coil.cc" :as cc)
 (import "coil.math" :use [min max])
 (import "coil.var" :use [var-static])
-(import "coil.hashmap" :use [HashMap for-entries])
 
 (extern malloc :cc (cc/NativeCc::C) [i64] (-> (ptr i8)))
 (extern free :cc (cc/NativeCc::C) [(ptr i8)] (-> void))
 
-(defstruct Object [(kind i32) (marked bool) (next (ptr Object))])
+(defstruct Object [(kind i32) (marked bool)])
 (defstruct Buffer [(at (ptr i64)) (room i64)])
 (defstruct Bytes [(at (ptr u8)) (length i64)])
 ;;; Values that are where they were given: the rest of an operation's operands.
@@ -65,7 +70,7 @@
   (number v))
 
 ;;; ---- fields --------------------------------------------------------------------------------
-(const HEADER 16)
+(const HEADER 8)
 (defn word [T] [(o (ptr Object)) (at i64)] (-> (ptr T)) (p/cast (ptr T) (p/index (p/cast (ptr i8) o) (+ HEADER (* 8 at)))))
 (defn slot [(b Buffer) (i i64)] (-> (ptr i64))
   (when (or (< i 0) (>= i (.room b))) (panic "a description looks at place {} of {}" i (.room b)))
@@ -86,12 +91,23 @@
 (defstruct Kind [(name String) (words i64) (what (ptr i64))])
 
 ;;; `used`: the bytes of all objects and blocks; at more than `limit`, or always where `stress` is set, it is
-;;; time to collect. `blocks`: each block by its address, and its size; `marked`, those reached.
-;;; `held`: objects the runtime has in its hands, which are reached whatever else does.
+;;; time to collect. `held`: objects the runtime has in its hands, which are reached whatever else does.
+;;; `chunks`, by address; `small`, the first free cell of each size up to SMALL words, each the next
+;;; in its first word; `large`, those of more.
 (defstruct Heap
-  [(kinds (ptr Kind)) (all (ptr Object)) (used i64) (limit i64) (stress bool)
+  [(kinds (ptr Kind)) (used i64) (limit i64) (stress bool)
    (grey (ArrayList (ptr Object))) (held (ArrayList (ptr Object)))
-   (blocks (HashMap i64 i64)) (marked (HashMap i64 bool)) (collections i64) (freed i64)])
+   (chunks (ArrayList Chunk)) (small (ArrayList i64)) (large i64) (collections i64) (freed i64)])
+;;; Memory cells are made in: from `start` to `top` they are, and on to `end` is room for more. One
+;;; made for a cell too large for the others is that cell alone.
+(defstruct Chunk [(start i64) (top i64) (end i64) (alone bool)])
+(const CHUNK 1048576)
+(const SMALL 32)
+;;; What the word before a cell says besides its size, which is whole words.
+(const MARKED 1)
+(const FREE 2)
+(const AN-OBJECT 4)
+(const FLAGS 7)
 (const FIRST-LIMIT 1048576)
 (def the-heap (var-static Heap (zeroed Heap)))
 (defn heap [] (-> (ptr Heap)) (field the-heap cell))
@@ -102,8 +118,10 @@
     (set! (.limit h) FIRST-LIMIT)
     (set! (.grey h) (ArrayList::new [(ptr Object)] a))
     (set! (.held h) (ArrayList::new [(ptr Object)] a))
-    (set! (.blocks h) (HashMap::new [i64 i64] a))
-    (set! (.marked h) (HashMap::new [i64 bool] a))))
+    (set! (.chunks h) (ArrayList::new [Chunk] a))
+    (set! (.small h) (ArrayList::new [i64] a))
+    (for [_ (range 0 (+ SMALL 1))] (push! (field h small) 0))
+    (set! (.large h) 0)))
 ;;; Collect at every chance there is: for finding what a collector would miss.
 (defn stress! [] (-> void) (set! (.stress (heap)) true))
 
@@ -112,26 +130,83 @@
   (let [at (malloc (max size 1))]
     (when (= (p/cast i64 at) 0) (panic "there is no memory left"))
     at))
-;;; Memory of the heap's, which is counted till it is let go.
-(defn counted! [(size i64)] (-> (ptr i8))
-  (set! (.used (heap)) (+ (.used (heap)) size))
-  (memory! size))
-
 ;;; Memory that is let go when no object has it any more.
-(defn block! [(size i64)] (-> (ptr i8))
-  (let [at (counted! size)] (set! (field (heap) blocks) (p/cast i64 at) size) at))
-(defn let-go! [(at (ptr i8)) (size i64)] (-> void)
-  (free at)
-  (set! (.used (heap)) (- (.used (heap)) size)))
-(defn size-of [(o (ptr Object))] (-> i64) (+ HEADER (* 8 (.words (load (p/index (.kinds (heap)) (cast i64 (.kind o))))))))
+(defn block! [(size i64)] (-> (ptr i8)) (cell! size 0))
 (defn make! [(kind i64)] (-> (ptr Object))
   (let [h (heap) size (+ HEADER (* 8 (.words (load (p/index (.kinds h) kind)))))
-        o (p/cast (ptr Object) (counted! size))]
+        o (p/cast (ptr Object) (cell! size AN-OBJECT))]
     (set! (.kind o) (cast i32 kind))
     (set! (.marked o) false)
-    (set! (.next o) (.all h))
-    (set! (.all h) o)
     o))
+
+;;; ---- cells -------------------------------------------------------------------------------------------
+(defn at [(a i64)] (-> (ptr i64)) (p/cast (ptr i64) a))
+(defn size-at [(cell i64)] (-> i64) (& (load (at cell)) (^ FLAGS -1)))
+;;; A cell of at least `size` bytes, what `flags` says, counted as used till it is let go.
+(defn cell! [(size i64) (flags i64)] (-> (ptr i8))
+  (let [h (heap) n (* 8 (max 1 (/ (+ size 7) 8))) words (/ n 8)
+        (mut c) (if (<= words SMALL) (get (.small h) words) 0)]
+    (if (!= c 0)
+        (set! (field h small) words (load (at (+ c 8))))
+        (set! c (if (> n (/ CHUNK 4)) (alone! n) (let [b (bumped! n)] (if (!= b 0) b (fitted! n))))))
+    (store! (at c) (| (size-at c) flags))
+    (set! (.used h) (+ (.used h) (size-at c)))
+    (p/cast (ptr i8) (+ c 8))))
+;;; From the room at the end of the last chunk, or else a free cell large enough, or else a new chunk.
+(defn bumped! [(n i64)] (-> i64)
+  (let [h (heap) k (- (len (.chunks h)) 1) (mut c) 0]
+    (when (>= k 0)
+      (let [ch (get (.chunks h) k)]
+        (when (and (not (.alone ch)) (<= (+ (.top ch) 8 n) (.end ch)))
+          (set! c (.top ch))
+          (store! (at c) n)
+          (set! (field h chunks) k (Chunk :start (.start ch) :top (+ (.top ch) 8 n) :end (.end ch) :alone false)))))
+    c))
+(defn fitted! [(n i64)] (-> i64)
+  (let [h (heap) (mut before) 0 (mut c) (.large h) (mut found) 0]
+    (while (and (!= c 0) (= found 0))
+      (if (>= (size-at c) n)
+          (do (set! found c)
+              (if (= before 0) (set! (.large h) (load (at (+ c 8)))) (store! (at (+ before 8)) (load (at (+ c 8))))))
+          (do (set! before c) (set! c (load (at (+ c 8)))))))
+    (if (!= found 0)
+        (do (let [m (size-at found)]
+              ; What it has more than is wanted is a free cell of its own.
+              (when (>= (- m n) 16)
+                (store! (at found) n)
+                (free-cell! (+ found 8 n) (- m n 8))))
+            found)
+        (do (chunk! CHUNK false) (bumped! n)))))
+(defn alone! [(n i64)] (-> i64)
+  (chunk! (+ n 8) true)
+  ; It is the first (`chunk!`).
+  (let [h (heap) ch (get (.chunks h) 0)]
+    (store! (at (.start ch)) n)
+    (.start ch)))
+;;; A new chunk of `size` bytes. The one cells are made at the end of is the last.
+(defn chunk! [(size i64) (alone bool)] (-> void)
+  (let [h (heap) start (p/cast i64 (memory! size))
+        ch (Chunk :start start :top (if alone (+ start size) start) :end (+ start size) :alone alone)
+        (mut all) (ArrayList::new [Chunk] (malloc-allocator))]
+    (if alone
+        (do (push! (mut all) ch) (for [x (.chunks h)] (push! (mut all) x)))
+        (do (for [x (.chunks h)] (push! (mut all) x)) (push! (mut all) ch)))
+    (free! (field h chunks))
+    (set! (.chunks h) all)))
+;;; The cell at `cell`, of `size` bytes, is free, and kept for what is made next.
+(defn free-cell! [(cell i64) (size i64)] (-> void)
+  (let [h (heap) words (/ size 8)]
+    (store! (at cell) (| size FREE))
+    (if (<= words SMALL)
+        (do (store! (at (+ cell 8)) (get (.small h) words)) (set! (field h small) words cell))
+        (do (store! (at (+ cell 8)) (.large h)) (set! (.large h) cell)))))
+;;; How many bytes the chunks have.
+(defn chunked [] (-> i64) (let [(mut n) 0] (for [ch (.chunks (heap))] (set! n (+ n (- (.end ch) (.start ch))))) n))
+;;; The cell a block of the heap's begins after, or 0 where `a` is in none of its chunks.
+(defn cell-of [(a i64)] (-> i64)
+  (let [h (heap) (mut c) 0]
+    (for [ch (.chunks h)] (when (and (> a (.start ch)) (< a (.top ch))) (set! c (- a 8))))
+    c))
 
 (defn buffer! [(room i64) (fill i64)] (-> Buffer)
   (let [at (p/cast (ptr i64) (block! (* 8 room)))]
@@ -150,8 +225,8 @@
     (set! (.marked o) true)
     (push! (field (heap) grey) o)))
 (defn mark-value! [(v i64)] (-> void) (when (and (object? v) (!= v ABSENT)) (mark-object! (object v))))
-(defn mark-block! [(at i64)] (-> void)
-  (let [h (heap)] (when (contains? (.blocks h) at) (set! (field h marked) at true))))
+(defn mark-block! [(a i64)] (-> void)
+  (let [c (cell-of a)] (when (!= c 0) (store! (at c) (| (load (at c)) MARKED)))))
 ;;; What every object reached has, as its kind says, till there is nothing more.
 (defn trace! [] (-> void)
   (let [h (heap)]
@@ -173,22 +248,34 @@
                   (= what TEXT) (mark-block! (p/cast i64 (.at (load (word [Bytes] o i)))))
                   (or (= what PLAIN) (= what REST)) (do)
                   :else (panic "a word of an object is of no kind the collector knows: {}" what))))))))
-;;; What was not reached is let go, and the rest is not marked any more.
+;;; What was not reached is let go, and the rest is not marked any more. The free cells are found
+;;; again from the chunks, those next to each other made one, and a chunk of one cell that is let
+;;; go is given back.
 (defn sweep! [] (-> void)
-  (let [h (heap) a (malloc-allocator) (mut gone) (ArrayList::new [i64] a) (mut kept) (no-object) (mut n) 0]
-    (let [(mut o) (.all h)]
-      (while (not (none? o))
-        (let [next (.next o)]
-          (if (.marked o)
-              (do (set! (.marked o) false) (set! (.next o) kept) (set! kept o))
-              (do (let-go! (p/cast (ptr i8) o) (size-of o)) (set! n (+ n 1))))
-          (set! o next))))
-    (set! (.all h) kept)
-    (for-entries [at size (field h blocks)]
-      (when (not (contains? (.marked h) (load at))) (push! (mut gone) (load at)) (let-go! (p/cast (ptr i8) (load at)) (load size))))
-    (for [at gone] (remove! (field h blocks) at) (do))
-    (free! (mut gone))
-    (clear! (field h marked))
+  (let [h (heap) (mut n) 0 (mut chunks) (ArrayList::new [Chunk] (malloc-allocator))]
+    (set! (.large h) 0)
+    (for [i (range 0 (+ SMALL 1))] (set! (field h small) i 0))
+    (for [i (range 0 (len (.chunks h)))]
+      (let [ch (get (.chunks h) i) last (= i (- (len (.chunks h)) 1)) (mut c) (.start ch) (mut run) 0 (mut top) (.top ch)]
+        (while (< c (.top ch))
+          (let [w (load (at c)) size (size-at c) object (!= (& w AN-OBJECT) 0)
+                o (p/cast (ptr Object) (+ c 8))
+                live (and (= (& w FREE) 0) (if object (.marked o) (!= (& w MARKED) 0)))]
+            (if live
+                (do (if object (set! (.marked o) false) (store! (at c) (& w (^ MARKED -1))))
+                    (when (!= run 0) (free-cell! run (- c run 8)) (set! run 0)))
+                (do (when (= (& w FREE) 0)
+                      (set! (.used h) (- (.used h) size))
+                      (when object (set! n (+ n 1))))
+                    (when (= run 0) (set! run c))))
+            (set! c (+ c 8 size))))
+        ; What is free at the end of the last is room to make cells in again.
+        (when (!= run 0) (if (or last (.alone ch)) (set! top run) (free-cell! run (- (.top ch) run 8))))
+        (if (and (.alone ch) (= top (.start ch)))
+            (free (p/cast (ptr i8) (.start ch)))
+            (push! (mut chunks) (Chunk :start (.start ch) :top (if (.alone ch) (.top ch) top) :end (.end ch) :alone (.alone ch))))))
+    (free! (field h chunks))
+    (set! (.chunks h) chunks)
     (set! (.freed h) (+ (.freed h) n))
     (set! (.collections h) (+ (.collections h) 1))
     (set! (.limit h) (max FIRST-LIMIT (* 2 (.used h))))))

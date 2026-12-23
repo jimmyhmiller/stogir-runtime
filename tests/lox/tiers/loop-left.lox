@@ -1,0 +1,9 @@
+// A loop that is hot goes on in code of its own, and leaves it where it meets what it was not made for.
+var t = 0;
+var x = 1;
+for (var i = 0; i < 1000; i = i + 1) {
+  if (i == 600) x = "s";
+  if (i < 600) t = t + x; else t = t + 1;
+}
+print t; // expect: 1000
+print x; // expect: s

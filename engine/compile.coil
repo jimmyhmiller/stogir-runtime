@@ -33,7 +33,7 @@
 ;;; what is called where there would be more; and `stub`, the address of what calls a function for
 ;;; compiled code where it has no code of its own to be called at yet.
 (defstruct Compiler [(language Language) (maker (ptr code/Maker)) (runtime (ArrayList u32)) (operate u32)
-                     (depth u64) (limit (ptr i64)) (overflow u32) (stub u64) (resume u32) (left u64)])
+                     (depth u64) (limit (ptr i64)) (overflow u32) (stub u64) (resume u32) (left u64) (wanted u64)])
 ;;; Each is called through a door (engine/frames.coil), which is what the symbol is of.
 (defn compiler [(l Language)] (-> Compiler)
   (let [m (code/maker) (mut runtime) (ArrayList::new [u32] (malloc-allocator)) called (.called l) counts (.counts l)]
@@ -41,20 +41,22 @@
       (push! (mut runtime) (door! m (format (malloc-allocator) "runtime-{}" i) (p/cast u64 (called i)) (counts i))))
     (Compiler :language l :maker m :runtime runtime :operate (door! m "operate" (p/cast u64 (p/cast (ptr i8) (.operate l))) 4)
               ; Till the program says otherwise, a count of its own, and no limit.
-              :depth (p/cast u64 (zeroed-words 2)) :limit (p/index (p/cast (ptr i64) (zeroed-words 2)) 1) :overflow (: 0 u32) :stub (: 0 u64) :resume (: 0 u32) :left (p/cast u64 (zeroed-words 1)))))
+              :depth (p/cast u64 (zeroed-words 2)) :limit (p/index (p/cast (ptr i64) (zeroed-words 2)) 1) :overflow (: 0 u32) :stub (: 0 u64) :resume (: 0 u32) :left (p/cast u64 (zeroed-words 1)) :wanted (p/cast u64 (zeroed-words 1)))))
 (defn zeroed-words [(n i64)] (-> (ptr i8))
   (let [at (p/cast (ptr i64) (heap/memory! (* 8 n)))] (for [i (range 0 n)] (store! (p/index at i) 0)) (p/cast (ptr i8) at)))
 ;;; What compiled code is to know of the program: see `Compiler`. `overflow`, `enter` and `resume`
 ;;; are called through doors: `overflow` with none, `enter` with the words, the code word and their
 ;;; count; `resume`, where better code of a function meets a case it was not made for, with the
-;;; words of all its places, the instruction to go on at, and the word of the function
-;;; (`compile-for!`), and it gives what the function gives.
-;;; `left`: the address of the word where code made for a loop alone (`compile-for!`) says where the
-;;; function is to go on, as it leaves the loop.
-(defn program! [(c (ptr Compiler)) (depth u64) (limit (ptr i64)) (overflow u64) (enter u64) (resume u64) (left u64)] (-> void)
+;;; words of its places, the instruction to go on at, which of the places are wanted from there
+;;; (`wanted`), and the word of the function (`compile-for!`), and it gives what the function gives.
+;;; `left` and `wanted`: the addresses of the words where code made for a loop alone says where the
+;;; function is to go on, as it leaves the loop, and which places are wanted from there. Places that
+;;; are not are given no value where the program goes on.
+(defn program! [(c (ptr Compiler)) (depth u64) (limit (ptr i64)) (overflow u64) (enter u64) (resume u64) (left u64) (wanted u64)] (-> void)
   (let [m (.maker c)]
     (set! (.left c) left)
-    (set! (.resume c) (door! m "resume" resume 3))
+    (set! (.wanted c) wanted)
+    (set! (.resume c) (door! m "resume" resume 4))
     (set! (.depth c) depth)
     (set! (.limit c) limit)
     (set! (.overflow c) (door! m "overflow" overflow 0))
@@ -175,24 +177,35 @@
     (leave! k pc)
     to))
 ;;; From here the function goes on as bytecode at instruction `pc`, given what is in each place that
-;;; is wanted from there on, and in the others no value (the collector looks at them all). Code of a
-;;; loop puts them back in its words and says where (`left`); other code has the program go on.
+;;; is wanted from there on, and which those are (`wanted`). Code of a loop puts them back in its
+;;; words and says where (`left`); other code has the program go on.
 (defn leave! [(k (ptr Compile)) (pc i64)] (-> void)
   (let [b (.b k) f (.f b) g (.f k) loop (>= (.until k) 0)
-        words (if loop (.words k) (cir/alloca! f (* 8 (max 1 (.places g))) 8))]
+        words (if loop (.words k) (cir/alloca! f (* 8 (max 1 (.places g))) 8))
+        wanted (cir/iconst! f (wanted! k pc))]
     (for [place (range 0 (.places g))]
-      (cir/store-mem! f words (if (live? k pc place) (use k place) (cir/iconst! f heap/ABSENT)) (* 8 place) 8)
-      (do))
+      (when (live? k pc place) (cir/store-mem! f words (use k place) (* 8 place) 8) (do)))
     (if loop
         (do (cir/store-mem! f (cir/iconst! f (p/cast i64 (.left (.c k)))) (cir/iconst! f pc) 0 8)
+            (cir/store-mem! f (cir/iconst! f (p/cast i64 (.wanted (.c k)))) wanted 0 8)
             (cir/ret1! f (cir/iconst! f heap/ABSENT)))
         (let [was (.now b)]
           (set! (.now b) pc)
           ; After this call no code goes on.
           (let [calls (.calls b)]
-            (cir/ret1! f (build/runtime! b (.resume (.c k)) [words (cir/iconst! f pc) (cir/iconst! f (.owner k))]))
+            (cir/ret1! f (build/runtime! b (.resume (.c k)) [words (cir/iconst! f pc) wanted (cir/iconst! f (.owner k))]))
             (set! (.calls b) calls))
           (set! (.now b) was)))))
+;;; The places wanted from instruction `pc` on, as bits, in memory that stays as long as the code.
+(defn wanted! [(k (ptr Compile)) (pc i64)] (-> i64)
+  (let [w (.width k) at (p/cast (ptr u64) (heap/memory! (* 8 (max 1 w))))]
+    (for [j (range 0 w)] (store! (p/index at j) (get (.live k) (+ (* pc w) j))))
+    (p/cast i64 at)))
+;;; Of `n` places, those not `wanted` (`wanted!`) are given no value.
+(defn unwanted! [(words (ptr i64)) (n i64) (wanted (ptr u64))] (-> void)
+  (for [place (range 0 n)]
+    (when (= (& (load (p/index wanted (/ place 64))) (<< (: 1 u64) (cast u64 (% place 64)))) (: 0 u64))
+      (store! (p/index words place) heap/ABSENT))))
 ;;; One more function is entered, or one fewer (`by`): of all there are, as the program counts them.
 (defn deeper! [(k (ptr Compile)) (by i64)] (-> void)
   (let [f (.f (.b k)) at (cir/iconst! f (p/cast i64 (.depth (.c k)))) d (cir/load-mem! f cop/T-I64 at 0 8 false)]
