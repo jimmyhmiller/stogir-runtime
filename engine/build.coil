@@ -67,7 +67,7 @@
 (defn float [(b (ptr Builder)) (n f64)] (-> X) (x FLOAT (cir/const! (.f b) cop/T-F64 (cast u64 (heap/bits n)) 0)))
 (defn word-of [(b (ptr Builder)) (v i64)] (-> X) (fixed VALUE (const! b v) v))
 (defn fixed-object? [(a X)] (-> bool) (and (.fixed a) (= (& (.word a) heap/OBJECT) heap/OBJECT)))
-(defn object-of [(b (ptr Builder)) (o (ptr heap/Object))] (-> X) (x REFERENCE (const! b (p/cast i64 o))))
+(defn object-of [(b (ptr Builder)) (o (ptr heap/Object))] (-> X) (fixed REFERENCE (const! b (p/cast i64 o)) (p/cast i64 o)))
 
 ;;; ---- numbers -----------------------------------------------------------------------------------
 (defn arithmetic [(b (ptr Builder)) (whole i64) (real i64) (a X) (c X)] (-> X)
@@ -172,11 +172,26 @@
 ;;; Field `number` of all there are, whose first word is the `at`th of the object.
 (defn word [(b (ptr Builder)) (o X) (at i64) (number i64) (kind i64)] (-> X)
   (X :kind kind :v (.v o) :offset (+ heap/HEADER (* 8 at)) :memory (memory-of number) :fixed false :word 0 :of UNKNOWN))
+;;; The same of a field that does not change once its object is made: of an object known as the code
+;;; is made, where the word is is known then too, and what is there is read then (`load`).
+(defn still [(b (ptr Builder)) (o X) (at i64) (number i64) (kind i64)] (-> X)
+  (let [w (word b o at number kind)]
+    (if (and (and (= (.kind o) REFERENCE) (.fixed o)) (and (!= (.word o) 0) (and (!= kind PAIR) (!= kind TRUTH))))
+        (X :kind kind :v (.v w) :offset (.offset w) :memory (.memory w) :fixed true :word (+ (.word o) (.offset w)) :of UNKNOWN)
+        w)))
 (defn load-word [(b (ptr Builder)) (type i64) (from u32) (offset i64) (memory i64)] (-> u32)
   (let [v (cir/load-mem! (.f b) type from offset 8 false)] (cir/keeps! (.f b) v memory) v))
 ;;; A pair stays a place: whoever wants one of its words loads that.
 (defn load [(b (ptr Builder)) (place X)] (-> X)
-  (if (= (.kind place) PAIR) place
+  (cond
+    (= (.kind place) PAIR) place
+    (.fixed place)
+      (let [w (p/load (p/cast (ptr i64) (.word place))) k (.kind place)]
+        (cond (= k REFERENCE) (object-of b (p/cast (ptr heap/Object) w))
+              (= k FLOAT) (float b (heap/number w))
+              (= k INT) (fixed INT (const! b w) w)
+              :else (word-of b w)))
+    :else
       (x (.kind place) (load-word b (if (= (.kind place) FLOAT) cop/T-F64 cop/T-I64) (.v place) (.offset place) (.memory place)))))
 (defn store [(b (ptr Builder)) (place X) (a X)] (-> void)
   (when (= (.kind place) PAIR) (panic "compiled code does not put a buffer into a field yet"))

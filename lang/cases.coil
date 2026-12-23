@@ -257,9 +257,13 @@
               (if refused
                   (do (push-str! (mut out) " (build/leave! b missed)") (set! given-up true))
                   (do (format! (mut out) " (let [{} {}]" code (.code x))
+                      (run/remember! (mut s) x code)
                       (when (tree/tag? g "per")
                         (format! (mut out) " (if (site/none? found) (build/leave! b missed) (build/need! b (build/keyed? b {} (site/key-of found)) missed))" code)
-                        (push-str! (mut out) " (when (not (site/fits? found)) (build/leave! b otherwise))"))
+                        (push-str! (mut out) " (when (not (site/fits? found)) (build/leave! b otherwise))")
+                        ; Where the guard holds, it is the key, which is known as the code is made.
+                        (format! (mut out) " (let [{} (if (site/none? found) {} {})]" code code (from-word g (.type x) "(site/key-of found)"))
+                        (set! open (+ open 1)))
                       (set! open (+ open 1)))))
           :else
             (let [test (guard! (mut s) g)]
