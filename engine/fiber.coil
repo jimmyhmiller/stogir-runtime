@@ -103,7 +103,7 @@
       (set! (.placed m) true)
       (set! (.now f) m))
     (set! (.started f) true)
-    (fail/catching! (fnptr-of caught))))
+    (when (not (fail/throws?)) (fail/catching! (fnptr-of caught)))))
 
 (defn own [] (-> Own)
   (let [h (heap/heap)] (Own :frames (frames/own) :words (interpret/own) :program (program/own) :holds (.holds h))))
@@ -160,7 +160,9 @@
 ;;; Where each begins. What it runs in is let go by whoever goes on after it.
 (defn begin :cc (cc/NativeCc::C) [] (-> void)
   (let [s (fibers) f (.now s) begins (if (.script f) (.script s) (.begins s)) r (begins (.value f))]
-    (ended! (.now s) ENDED r)))
+    ; Where errors go out by what functions give, one that is out of all of the fiber's is what it fails with;
+    ; one that is out of the program goes on to whoever ran that.
+    (if (and (fail/raised?) (not (.script f))) (ended! (.now s) FAILED (fail/caught!)) (ended! (.now s) ENDED r))))
 (defn ended! [(f (ptr Fiber)) (state i64) (v i64)] (-> void)
   (set! (.value f) v)
   (set! (.state f) state)

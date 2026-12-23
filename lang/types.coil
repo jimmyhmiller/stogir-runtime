@@ -55,10 +55,12 @@
                 (Type::Any [] "heap/VALUE") (Type::Maybe [_] "heap/VALUE")
                 (Type::Bytes [] "heap/TEXT")
                 (Type::Fiber [] "heap/FIBER")
-                (Type::Many [of] (cond (reference? (load of)) "heap/REFERENCES" (same? (load of) (Type::Int)) "heap/PLAINS" :else "heap/VALUES"))
+                (Type::Many [of] (cond (reference? (load of)) "heap/REFERENCES" (plain? (load of)) "heap/PLAINS" :else "heap/VALUES"))
                 (_ "heap/PLAIN"))))
 ;;; What a place for it holds before anything is there.
-(defn empty [(t Type)] (-> String) (if (or (reference? t) (same? t (Type::Int))) "0" "heap/ABSENT"))
+;;; A number in a buffer is no value: the collector does not look at it.
+(defn plain? [(t Type)] (-> bool) (or (same? t (Type::Int)) (same? t (Type::Float))))
+(defn empty [(t Type)] (-> String) (if (or (reference? t) (plain? t)) "0" "heap/ABSENT"))
 ;;; None, as a Coil expression of the type's own.
 (defn empty-value [(t Type)] (-> String) (if (reference? t) "(heap/no-object)" "heap/ABSENT"))
 ;;; What it is in compiled code (engine/build.coil).

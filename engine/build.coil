@@ -289,6 +289,8 @@
        :holder at :guard heap/BLOCK-GUARD :what heap/VALUES)))
 (defn as-references [(b (ptr Builder)) (place X)] (-> X) (X :kind REFERENCE :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0 :of UNKNOWN
   :holder (.holder place) :guard (.guard place) :what heap/REFERENCES))
+(defn as-floats [(b (ptr Builder)) (place X)] (-> X) (X :kind FLOAT :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0 :of UNKNOWN
+  :holder (.holder place) :guard (.guard place) :what heap/PLAINS))
 
 ;;; Whether a test is known, as the code is made, to hold always, or never.
 (defn always? [(t X)] (-> bool) (and (.fixed t) (!= (.word t) 0)))

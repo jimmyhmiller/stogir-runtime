@@ -126,6 +126,8 @@ Atom "an expression" = @group('(' Expr ')')
       | @enter('enter' Post)
       | @again('again' Post)
       | @raise('error' Expr)
+      # What a call gives; or, where an error goes out of it (`throws`), what the block does with that, by its name.
+      | @caught('try' Post 'catch' Name Braces)
       | @symbol('name' String)
       | @named('name' '(' Expr ')')
       | @nativevalue('native' String)

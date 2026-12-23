@@ -41,7 +41,12 @@ given collect_now()
 given bytes_used(): Int
 given end_program(status: Int)
 given seconds_since_1970(): Float
+given milliseconds_since_1970(): Float
+# How many seconds the clocks here are ahead, at a time in seconds since 1970, and the name of the zone then.
+given zone_ahead(x: Float): Int
+given zone_name(x: Float): Bytes
 given seconds_run(): Float
+given wait_seconds(x: Float)
 
 # ---- functions of numbers ----------------------------------------------------------------------------
 given number_floor(x: Float): Float

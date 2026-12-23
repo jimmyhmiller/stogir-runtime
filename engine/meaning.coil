@@ -15,6 +15,7 @@
 (import "coil.langkit.source" :as source)
 (import "stogir-runtime.engine.text" :as text)
 (import "coil.arraylist" :use [ArrayList])
+(import "coil.hashmap" :use [HashMap])
 (import "coil.primitive" :as p)
 (import "coil.cc" :as cc)
 (import "coil.var" :use [var-static])
@@ -28,16 +29,47 @@
 (import "stogir-runtime.engine.program" :as program)
 
 ;;; ---- nodes ------------------------------------------------------------------------------------------
-;;; `lines`: where each line of the text begins.
-;;; `errors`: what the grammar finds wrong in it (engine/parse.coil).
-(defstruct Source [(path String) (text String) (tree peg/Tree) (through (ArrayList String)) (once (ArrayList String)) (lines (ArrayList i64))
-                   (grammar peg/Grammar) (recovery parse/Recovery) (errors (ArrayList parse/Error))])
+;;; What the compiler knows of a language's nodes, made once: the tags its meanings name, each by its number (0 is any
+;;; other); whether one is `through` and whether what is wrong is said once in it (`once in`), by those; and the
+;;; patterns, each list of them by its number.
+(defstruct Tables [(made bool) (tags (ArrayList String)) (through (ArrayList bool)) (once (ArrayList bool)) (lists (ArrayList List))
+                   (grammar peg/Grammar) (recovery parse/Recovery)])
+;;; `lines`: where each line of the text begins. `errors`: what the grammar finds wrong in it (engine/parse.coil).
+;;; Of each node, by its number: its tag's (`tags`), where its children begin in `kids`, how many there are, and the tags there are in it, itself
+;;; and however deep, each a bit by its number's last six (`has`).
+(defstruct Source [(path String) (text String) (tree peg/Tree) (tables (ptr Tables)) (lines (ArrayList i64)) (errors (ArrayList parse/Error))
+                   (tags (ptr i64)) (kids (ptr Node)) (starts (ptr i64)) (counts (ptr i64)) (has (ptr i64))])
 (defstruct Node [(source (ptr Source)) (id i64)])
 (defn tag [(n Node)] (-> String) (.tag (get (.nodes (.tree (.source n))) (.id n))))
-(defn children [(n Node)] (-> (ArrayList Node))
-  (let [(mut out) (ArrayList::new [Node] (malloc-allocator))]
-    (for [id (peg/children (.tree (.source n)) (.id n) (malloc-allocator))] (push! (mut out) (Node :source (.source n) :id id)))
-    out))
+(defn tag-number [(n Node)] (-> i64) (load (p/index (.tags (.source n)) (.id n))))
+(defn children [(n Node)] (-> (slice Node))
+  (let [s (.source n) i (.id n)] (slice::new (p/index (.kids s) (load (p/index (.starts s) i))) (load (p/index (.counts s) i)))))
+(defn has [(n Node)] (-> i64) (load (p/index (.has (.source n)) (.id n))))
+(defn words [(n i64)] (-> (ptr i64)) (p/cast (ptr i64) (heap/memory! (* 8 (max n 1)))))
+;;; Finds all that is kept of each node. A node comes before what is in it, and `end` is the next that is not.
+(defn index! [(s (ptr Source))] (-> void)
+  (let [nodes (.nodes (.tree s)) n (len nodes) t (.tables s) (mut numbers) (HashMap::new [String i64] (malloc-allocator)) (mut next) 0]
+    (for [i (range 1 (len (.tags t)))] (set! (mut numbers) (get (.tags t) i) i))
+    (set! (.tags s) (words n))
+    (set! (.starts s) (words n))
+    (set! (.counts s) (words n))
+    (set! (.has s) (words n))
+    (set! (.kids s) (p/cast (ptr Node) (heap/memory! (* (p/sizeof Node) (max n 1)))))
+    (for [i (range 0 n)]
+      (let [node (get nodes i) (mut kid) (+ i 1) from next]
+        (store! (p/index (.tags s) i) (match (get numbers (.tag node)) (Some [k] k) (None [] 0)))
+        (while (< kid (.end node))
+          (store! (p/index (.kids s) next) (Node :source s :id kid))
+          (set! next (+ next 1))
+          (set! kid (max (+ kid 1) (.end (get nodes kid)))))
+        (store! (p/index (.starts s) i) from)
+        (store! (p/index (.counts s) i) (- next from))))
+    (for [back (range 0 n)]
+      (let [i (- n back 1) (mut all) (tag-bit (load (p/index (.tags s) i)))]
+        (for [k (children (Node :source s :id i))] (set! all (| all (has k))))
+        (store! (p/index (.has s) i) all)))
+    (free! (mut numbers))))
+(defn tag-bit [(number i64)] (-> i64) (<< 1 (& number 63)))
 ;;; All that is written there.
 (defn raw [(n Node)] (-> String)
   (let [span (.span (get (.nodes (.tree (.source n))) (.id n)))] (parse/piece (.text (.source n)) (.lo span) (.hi span))))
@@ -86,9 +118,9 @@
 ;;; same in both goings-through.
 ;;; Until it is `set`, it has no value yet: it is declared, and its value is being made. `loose`: it may have none after
 ;;; that too. `kind`: what the meaning that announced it says it is.
-(defstruct Var [(name String) (place i64) (depth i64) (cell bool) (declared i64) (set bool) (loose bool) (kind String)])
+(defstruct Var [(name String) (id i64) (place i64) (depth i64) (cell bool) (declared i64) (set bool) (loose bool) (kind String)])
 ;;; A variable of a function around this one: from one of its variables (`local`) or its own captures.
-(defstruct Capture [(name String) (local bool) (index i64)])
+(defstruct Capture [(name String) (id i64) (local bool) (index i64)])
 (defstruct Context
   [(f ir/Function) (kind String) (outer i64) (vars (ArrayList Var)) (depth i64) (captures (ArrayList Capture))
    (within (ArrayList Within)) (regions (ArrayList Region)) (loops (ArrayList Loop)) (given i64) (constants i64) (slot i64)])
@@ -104,9 +136,7 @@
 (defstruct Loop [(top i64) (breaks (ArrayList i64))])
 ;;; Whether a node is, to a pattern of another tag, its one part.
 (defn through? [(n Node)] (-> bool)
-  (let [(mut is) false]
-    (for [t (.through (load (.source n)))] (when (= t (tag n)) (set! is true)))
-    (and is (= (peg/child-count (.tree (.source n)) (.id n)) 1))))
+  (and (get (.through (load (.tables (.source n)))) (tag-number n)) (= (len (children n)) 1)))
 ;;; What a meaning said `let` of: a place, or a list of them, as long as the block it is in.
 (defstruct Let [(name String) (place i64) (context i64) (many bool) (places (ArrayList i64))])
 (defstruct Refusal [(line i64) (at String) (message String) (position i64)])
@@ -115,13 +145,21 @@
 (defstruct Compiling
   [(operations Operations) (contexts (ArrayList Context)) (current i64) (first bool)
    (captured (ArrayList bool)) (declared i64) (lets (ArrayList Let)) (refusals (ArrayList Refusal)) (quiet bool)
-   (nodes (ArrayList Node)) (format (ptr bytecode/Format)) (path String)])
+   (nodes (ArrayList Node)) (format (ptr bytecode/Format)) (path String)
+   (tables (ptr Tables)) (parts (ArrayList Binding))
+   ; What each name is, wherever it is something now: by its number, the innermost last.
+   (ids (HashMap String i64)) (known (ArrayList (ArrayList Known)))])
+;;; A name is variable or capture `index` (LOCAL, CAPTURED) of the function of this number.
+(defstruct Known [(context i64) (how i64) (index i64)])
+;;; What a pattern names: a node, or many in a row.
+(defstruct Binding [(one Node) (all (slice Node))])
 
-(defn compiling [(o Operations) (format (ptr bytecode/Format)) (captured (ArrayList bool)) (first bool) (path String)] (-> (ptr Compiling))
+(defn compiling [(tables (ptr Tables)) (o Operations) (format (ptr bytecode/Format)) (captured (ArrayList bool)) (first bool) (path String)] (-> (ptr Compiling))
   (let [a (malloc-allocator)]
     (box! a Compiling (Compiling :operations o :contexts (ArrayList::new [Context] a) :current -1 :first first :captured captured :declared 0
                :lets (ArrayList::new [Let] a) :refusals (ArrayList::new [Refusal] a) :quiet false
-               :nodes (ArrayList::new [Node] a) :format format :path path))))
+               :nodes (ArrayList::new [Node] a) :format format :path path
+               :tables tables :parts (ArrayList::new [Binding] a) :ids (HashMap::new [String i64] a) :known (ArrayList::new [(ArrayList Known)] a)))))
 (defn no-format [] (-> (ptr bytecode/Format)) (p/cast (ptr bytecode/Format) 0))
 (defn bytecode? [(c (ptr Compiling))] (-> bool) (!= (p/cast i64 (.format c)) 0))
 ;;; What is made last, within the bytecode's room for the function's constants.
@@ -147,6 +185,24 @@
 (defn copy! [(c (ptr Compiling)) (from i64)] (-> i64) (let [to (place! c)] (ir/move! (function c) to from) to))
 (defn move! [(c (ptr Compiling)) (to i64) (from i64)] (-> void) (ir/move! (function c) to from))
 
+(defn id-of! [(c (ptr Compiling)) (name String)] (-> i64)
+  (match (get (.ids c) name)
+    (Some [i] i)
+    (None [] (let [i (len (.known c))]
+               (set! (field c ids) name i)
+               (push! (field c known) (ArrayList::new [Known] (malloc-allocator)))
+               i))))
+;;; What the name is, innermost, or in a context there is none of.
+(defn known [(c (ptr Compiling)) (name String)] (-> Known)
+  (match (get (.ids c) name)
+    (Some [i] (let [all (get (.known c) i)] (if (= (len all) 0) (Known :context -1 :how NOWHERE :index -1) (get all (- (len all) 1)))))
+    (None [] (Known :context -1 :how NOWHERE :index -1))))
+(defn known! [(c (ptr Compiling)) (id i64) (k Known)] (-> void) (push! (elem (field c known) id) k))
+(defn unknown! [(c (ptr Compiling)) (id i64)] (-> void) (pop! (elem (field c known) id)) (do))
+;;; Which variable of the function there is now the name is, or -1.
+(defn own-var [(c (ptr Compiling)) (name String)] (-> i64)
+  (let [k (known c name)] (if (and (= (.context k) (.current c)) (= (.how k) LOCAL)) (.index k) -1)))
+
 ;;; ---- variables -----------------------------------------------------------------------------------------------
 ;;; A new variable in the scope there is, where its value is put next (`define!`).
 ;;; `n` is where it is declared, of which the bytecode's limit is said.
@@ -157,7 +213,9 @@
       (refuse! c n (.locals-said (load (.format c)))))
     (set! (.declared c) (+ k 1))
     (when (.first c) (push! (field c captured) false))
-    (push! (field x vars) (Var :name name :place (place! c) :depth (.depth x) :cell cell :declared k :set false :loose false :kind ""))
+    (let [id (id-of! c name)]
+      (known! c id (Known :context (.current c) :how LOCAL :index (len (.vars x))))
+    (push! (field x vars) (Var :name name :id id :place (place! c) :depth (.depth x) :cell cell :declared k :set false :loose false :kind "")))
     ; Its cell is there from the start, so that a closure made before the value can capture it.
     (when cell (let [v (get (.vars x) (- (len (.vars x)) 1))] (ir/operate! (function c) (.place v) (.cell (.operations c)) (args [(nil! c)]))))
     (- (len (.vars x)) 1)))
@@ -171,17 +229,12 @@
 (defn scoped? [(c (ptr Compiling))] (-> bool) (> (.depth (context c)) 0))
 ;;; Whether there is a variable of this name in the scope there is now, of this function.
 (defn declared? [(c (ptr Compiling)) (name String)] (-> bool)
-  (let [x (context c) (mut is) false]
-    (for [v (.vars x)] (when (and (= (.name v) name) (= (.depth v) (.depth x))) (set! is true)))
-    is))
+  (let [i (own-var c name) x (context c)] (and (>= i 0) (= (.depth (get (.vars x) i)) (.depth x)))))
 ;;; Whether the variable of this name, of this function, has no value yet.
 (defn unset? [(c (ptr Compiling)) (name String)] (-> bool)
-  (let [x (context c) (mut found) -1]
-    (for [i (range 0 (len (.vars x)))] (when (= (.name (get (.vars x) i)) name) (set! found i)))
-    (and (>= found 0) (not (.set (get (.vars x) found))))))
+  (let [i (own-var c name)] (and (>= i 0) (not (.set (get (.vars (context c)) i))))))
 ;;; Whether this function has a variable of this name.
-(defn own? [(c (ptr Compiling)) (name String)] (-> bool)
-  (let [(mut is) false] (for [v (.vars (context c))] (when (= (.name v) name) (set! is true))) is))
+(defn own? [(c (ptr Compiling)) (name String)] (-> bool) (>= (own-var c name) 0))
 ;;; What the function is given next, of what it is given: its parameters, in order.
 (defn parameter! [(c (ptr Compiling))] (-> i64)
   (let [x (context c) at (.given x)]
@@ -194,24 +247,26 @@
 (const LOCAL 0)
 (const CAPTURED 1)
 (const NOWHERE 2)
-(defn find-in [(c (ptr Compiling)) (n Node) (at i64) (name String)] (-> Found)
-  (let [x (get (.contexts c) at) (mut found) (Found :how NOWHERE :index -1)]
-    (for [i (range 0 (len (.vars x)))] (when (= (.name (get (.vars x) i)) name) (set! found (Found :how LOCAL :index i))))
-    (when (= (.how found) NOWHERE)
-      (for [i (range 0 (len (.captures x)))] (when (= (.name (get (.captures x) i)) name) (set! found (Found :how CAPTURED :index i)))))
-    (when (and (= (.how found) NOWHERE) (>= (.outer x) 0))
-      (let [outer (find-in c n (.outer x) name)]
-        (when (!= (.how outer) NOWHERE)
-          ; Captured here, from the function around this one, which keeps it in a cell from now on.
-          (when (= (.how outer) LOCAL)
-            (let [v (get (.vars (get (.contexts c) (.outer x))) (.index outer))]
-              (set! (field c captured) (.declared v) true)))
-          (when (and (bytecode? c) (>= (len (.captures x)) (.captures (load (.format c)))))
-            (refuse! c n (.captures-said (load (.format c)))))
-          (push! (field (elem (field c contexts) at) captures) (Capture :name name :local (= (.how outer) LOCAL) :index (.index outer)))
-          (set! found (Found :how CAPTURED :index (- (len (.captures (get (.contexts c) at))) 1))))))
-    found))
-(defn find [(c (ptr Compiling)) (n Node) (name String)] (-> Found) (find-in c n (.current c) name))
+(defn find-in [(c (ptr Compiling)) (n Node) (at i64) (name String) (id i64)] (-> Found)
+  (let [x (get (.contexts c) at) k (known c name)]
+    ; What is of a function inside this one is not there yet as this is looked for: it is found from the inside out.
+    (cond (= (.context k) at) (Found :how (.how k) :index (.index k))
+          (or (< (.outer x) 0) (< (.context k) 0)) (Found :how NOWHERE :index -1)
+          :else
+            (let [outer (find-in c n (.outer x) name id)]
+              (if (= (.how outer) NOWHERE) outer
+                  (do
+                    ; Captured here, from the function around this one, which keeps it in a cell from now on.
+                    (when (= (.how outer) LOCAL)
+                      (let [v (get (.vars (get (.contexts c) (.outer x))) (.index outer))]
+                        (set! (field c captured) (.declared v) true)))
+                    (when (and (bytecode? c) (>= (len (.captures x)) (.captures (load (.format c)))))
+                      (refuse! c n (.captures-said (load (.format c)))))
+                    (push! (field (elem (field c contexts) at) captures) (Capture :name name :id id :local (= (.how outer) LOCAL) :index (.index outer)))
+                    (let [i (- (len (.captures (get (.contexts c) at))) 1)]
+                      (known! c id (Known :context at :how CAPTURED :index i))
+                      (Found :how CAPTURED :index i))))))))
+(defn find [(c (ptr Compiling)) (n Node) (name String)] (-> Found) (find-in c n (.current c) name (id-of! c name)))
 (defn found? [(f Found)] (-> bool) (!= (.how f) NOWHERE))
 
 ;;; The cell a captured variable is in.
@@ -235,7 +290,7 @@
     (for [w within] (push! (field x within) (Within :name w :depth (.depth x))))))
 (defn close! [(c (ptr Compiling))] (-> void)
   (let [x (context c) d (.depth x)]
-    (while (and (> (len (.vars x)) 0) (>= (.depth (get (.vars x) (- (len (.vars x)) 1))) d)) (pop! (field x vars)) (do))
+    (while (and (> (len (.vars x)) 0) (>= (.depth (get (.vars x) (- (len (.vars x)) 1))) d)) (unknown! c (.id (get (.vars x) (- (len (.vars x)) 1)))) (pop! (field x vars)) (do))
     (while (and (> (len (.within x)) 0) (>= (.depth (get (.within x) (- (len (.within x)) 1))) d)) (pop! (field x within)) (do))
     (set! (.depth x) (- d 1))))
 ;;; Whether the meaning is within a scope said to be `name`, here or around this function, or in a function of that kind.
@@ -251,19 +306,24 @@
 ;;; ---- lets ---------------------------------------------------------------------------------------------------------
 (defn let! [(c (ptr Compiling)) (name String) (place i64)] (-> void) (push! (field c lets) (Let :name name :place place :context (.current c) :many false :places (no-args))))
 (defn let-many! [(c (ptr Compiling)) (name String) (places (ArrayList i64))] (-> void) (push! (field c lets) (Let :name name :place -1 :context (.current c) :many true :places places)))
+;;; The last that is let so, or -1.
+(defn let-named [(c (ptr Compiling)) (name String)] (-> i64)
+  (let [(mut i) (- (len (.lets c)) 1)]
+    (while (and (>= i 0) (!= (.name (get (.lets c) i)) name)) (set! i (- i 1)))
+    i))
 (defn many [(c (ptr Compiling)) (name String)] (-> (ArrayList i64))
-  (let [(mut at) -1]
-    (for [i (range 0 (len (.lets c)))] (let [l (get (.lets c) i)] (when (and (.many l) (and (= (.name l) name) (= (.context l) (.current c)))) (set! at i))))
-    (when (< at 0) (panic "a meaning names {}..., and no list of values is let so" name))
-    (.places (get (.lets c) at))))
+  (let [(mut i) (- (len (.lets c)) 1)]
+    (while (and (>= i 0) (not (let [l (get (.lets c) i)] (and (.many l) (= (.context l) (.current c)) (= (.name l) name))))) (set! i (- i 1)))
+    (when (< i 0) (panic "a meaning names {}..., and no list of values is let so" name))
+    (.places (get (.lets c) i))))
 (defn lets [(c (ptr Compiling))] (-> i64) (len (.lets c)))
 (defn unlet! [(c (ptr Compiling)) (to i64)] (-> void) (while (> (len (.lets c)) to) (pop! (field c lets)) (do)))
 (defn bound [(c (ptr Compiling)) (name String)] (-> i64)
-  (let [(mut found) -1]
-    (for [l (.lets c)] (when (= (.name l) name) (set! found (if (= (.context l) (.current c)) (.place l) -2))))
-    (when (= found -1) (panic "a meaning names {}, which is neither a part of its node nor let" name))
-    (when (= found -2) (panic "a meaning names {}, which is let in a function around this one" name))
-    found))
+  (let [i (let-named c name)]
+    (when (< i 0) (panic "a meaning names {}, which is neither a part of its node nor let" name))
+    (let [l (get (.lets c) i)]
+      (when (!= (.context l) (.current c)) (panic "a meaning names {}, which is let in a function around this one" name))
+      (.place l))))
 
 ;;; ---- control -----------------------------------------------------------------------------------------------------
 (defn here [(c (ptr Compiling))] (-> i64) (ir/here (load (function c))))
@@ -380,8 +440,7 @@
 (defn put! [(c (ptr Compiling)) (v Var) (value i64)] (-> void)
   (if (.cell v) (do (operate! c (.set-cell (.operations c)) (args [(.place v) value])) (do)) (ir/move! (function c) (.place v) value)))
 (defn local-named [(c (ptr Compiling)) (name String)] (-> i64)
-  (let [vars (.vars (context c)) (mut at) -1]
-    (for [i (range 0 (len vars))] (when (= (.name (get vars i)) name) (set! at i)))
+  (let [at (own-var c name)]
     (when (< at 0) (panic "{} is given a value or renewed where this function has no such variable" name))
     at))
 (defn define-named! [(c (ptr Compiling)) (name String) (value i64)] (-> void)
@@ -393,15 +452,16 @@
         (ir/operate! (function c) (.place v) (.cell (.operations c)) (args [now]))))))
 ;;; The variable a name is, of this function or one around it, if there is one.
 (defn var-named [(c (ptr Compiling)) (name String)] (-> (ptr Var))
-  (let [(mut at) (.current c) (mut found) (p/cast (ptr Var) 0)]
-    (while (and (>= at 0) (= (p/cast i64 found) 0))
-      (let [x (elem (field c contexts) at)]
-        (for [i (range 0 (len (.vars x)))] (when (= (.name (get (.vars x) i)) name) (set! found (elem (field x vars) i))))
-        (set! at (.outer x))))
-    found))
+  (match (get (.ids c) name)
+    (None [] (p/cast (ptr Var) 0))
+    (Some [id]
+      (let [all (get (.known c) id) (mut i) (- (len all) 1)]
+        (while (and (>= i 0) (!= (.how (get all i)) LOCAL)) (set! i (- i 1)))
+        (if (< i 0) (p/cast (ptr Var) 0) (let [k (get all i)] (elem (field (elem (field c contexts) (.context k)) vars) (.index k))))))))
 (defn early? [(c (ptr Compiling)) (name String)] (-> bool)
   (let [v (var-named c name)] (and (!= (p/cast i64 v) 0) (or (.loose v) (not (.set v))))))
-(defn doing? [(c (ptr Compiling)) (kind String)] (-> bool) (= (.kind (context c)) kind))
+(defn doing? [(c (ptr Compiling)) (kind String)] (-> bool)
+  (let [is (.kind (context c)) n (len kind)] (or (= is kind) (and (= (len is) (+ n 4)) (and (= (parse/piece is 0 n) kind) (= (parse/piece is n (len is)) "_all"))))))
 (defn kind? [(c (ptr Compiling)) (name String) (kind String)] (-> bool)
   (let [v (var-named c name)] (and (!= (p/cast i64 v) 0) (= (.kind v) kind))))
 
@@ -449,6 +509,8 @@
 ;;; The function made, and where the one around it goes on.
 (defn end! [(c (ptr Compiling))] (-> ir/Function)
   (let [x (context c) f (.f x)]
+    (for [v (.vars x)] (unknown! c (.id v)))
+    (for [k (.captures x)] (unknown! c (.id k)))
     (set! (.current c) (.outer x))
     f))
 ;;; A closure of `f`, ended just now, in the function around it: what its captures are found from here.
@@ -473,14 +535,12 @@
 (defn refuse! [(c (ptr Compiling)) (at Node) (message String)] (-> void)
   (when (and (not (.first c)) (not (.quiet c)))
     (let [s (.source at) span (.span (get (.nodes (.tree s)) (.id at)))
-          last (parse/last-token (.grammar s) (.recovery s) (.text s) (.lo span) (.hi span))]
+          last (parse/last-token (.grammar (.tables s)) (.recovery (.tables s)) (.text s) (.lo span) (.hi span))]
       (push! (field c refusals) (Refusal :line (line-at s (.at last)) :at (.text last) :message message :position (.at last))))
     ; Nothing else is said until what the language says it is said once in is done (`once in`).
     (set! (.quiet c) true)))
 (defn said! [(c (ptr Compiling)) (n Node)] (-> void)
-  (let [(mut is) false]
-    (for [t (.once (load (.source n)))] (when (= t (tag n)) (set! is true)))
-    (when is (set! (.quiet c) false))))
+  (when (.quiet c) (when (get (.once (load (.tables c))) (tag-number n)) (set! (.quiet c) false))))
 
 ;;; ---- patterns ----------------------------------------------------------------------------------------------------
 ;;; What the parts of a node are to be for a meaning to fit: any (ONE, naming it, or ANY), written so
@@ -495,69 +555,125 @@
 (const SOME 5)
 (const SHAPED 6)
 (defn all? [(p Pattern)] (-> bool) (or (= (.kind p) ALL) (= (.kind p) SOME)))
-(defstruct Pattern [(kind i64) (text String) (parts (ArrayList Pattern))])
-(defn pattern [(kind i64) (text String) (parts (slice Pattern))] (-> Pattern)
-  (let [(mut all) (ArrayList::new [Pattern] (malloc-allocator))] (for [p parts] (push! (mut all) p)) (Pattern :kind kind :text text :parts all)))
+(defstruct Pattern [(kind i64) (text String) (tag i64) (parts (slice Pattern)) (spread i64)])
+;;; Some patterns: of the parts of a node, in order; or of a shape, any of which is one of it. `spread`: which of them is
+;;; any number, or -1. For a shape, what a node's tag says of it, by that (NO, YES, or LOOK), and which tags there are
+;;; in any node that has one of it (`has`, as Source has them).
+(defstruct List [(all (slice Pattern)) (spread i64) (by-tag (ArrayList i64)) (has i64)])
+(const NO 0)
+(const YES 1)
+(const LOOK 2)
+(const THROUGH 3)
+(defn pattern [(kind i64) (text String) (tag i64) (parts (slice Pattern))] (-> Pattern)
+  (let [(mut all) (ArrayList::new [Pattern] (malloc-allocator))] (for [p parts] (push! (mut all) p)) (Pattern :kind kind :text text :tag tag :parts (slice all) :spread (spread-of (slice all)))))
 (defn no-patterns [] (-> (slice Pattern)) (slice::new (p/cast (ptr Pattern) 0) 0))
+(defn spread-of [(parts (slice Pattern))] (-> i64)
+  (let [(mut spread) -1] (for [i (range 0 (len parts))] (when (all? (get parts i)) (set! spread i))) spread))
 
-;;; What the names of a pattern are, in the order they are written: each the nodes it names (one, but for ALL).
-(defn bindings [] (-> (ArrayList (ArrayList Node))) (ArrayList::new [(ArrayList Node)] (malloc-allocator)))
+;;; The tables of a language: its tags are there, and then each list, in order.
+(defn tables! [(t (ptr Tables)) (tags (slice String)) (through (slice String)) (once (slice String)) (notation String) (within String) (skip String) (token String) (behind String)] (-> void)
+  (let [a (malloc-allocator)]
+    (set! (.tags t) (ArrayList::new [String] a))
+    (set! (.through t) (ArrayList::new [bool] a))
+    (set! (.once t) (ArrayList::new [bool] a))
+    (set! (.lists t) (ArrayList::new [List] a))
+    (push! (field t tags) "")
+    (for [x tags] (push! (field t tags) x))
+    (for [x (.tags t)]
+      (push! (field t through) (among? through x))
+      (push! (field t once) (among? once x)))
+    (match (grammar/read notation a)
+      (Err [d] (panic "the grammar of the language: {}" (.message d)))
+      (Ok [g] (do (set! (.grammar t) g) (set! (.recovery t) (parse/recovery g within skip token behind)))))
+    (set! (.made t) true)))
+(defn among? [(all (slice String)) (x String)] (-> bool)
+  (let [(mut is) false] (for [y all] (when (= x y) (set! is true))) is))
+(defn list! [(t (ptr Tables)) (patterns (slice Pattern))] (-> void)
+  (let [a (malloc-allocator) (mut all) (ArrayList::new [Pattern] a) (mut by) (ArrayList::new [i64] a) (mut has) 0]
+    (for [p patterns]
+      (push! (mut all) p)
+      (set! has (if (= (.kind p) NODE) (| has (tag-bit (.tag p))) -1)))
+    (for [k (range 0 (len (.tags t)))]
+      (let [(mut is) (if (get (.through t) k) THROUGH NO)]
+        (for [p patterns]
+          (cond (!= (.kind p) NODE) (set! is LOOK)
+                (!= (.tag p) k) (do)
+                ; Whatever parts it has.
+                (and (= is YES) true) (do)
+                (and (= (len (.parts p)) 1) (= (.kind (get (.parts p) 0)) SOME)) (set! is YES)
+                :else (set! is LOOK)))
+        (push! (mut by) is)))
+    (push! (field t lists) (List :all (slice all) :spread (spread-of (slice all)) :by-tag by :has has))))
+
+;;; ---- what a pattern names ------------------------------------------------------------------------------------------
+;;; They are on a stack (`parts`), in the order they are written, from where the meaning that names them began.
+(defn parts-at [(c (ptr Compiling))] (-> i64) (len (.parts c)))
+(defn parts-back! [(c (ptr Compiling)) (to i64) (place i64)] (-> i64) (set! (.len (field c parts)) to) place)
+(defn one-of [(c (ptr Compiling)) (at i64)] (-> Node) (.one (get (.parts c) at)))
+(defn all-of [(c (ptr Compiling)) (at i64)] (-> (slice Node)) (.all (get (.parts c) at)))
+(defn no-row [] (-> (slice Node)) (slice::new (p/cast (ptr Node) 0) 0))
+;;; Those, in memory that stays.
 (defn nodes [(xs (slice Node))] (-> (ArrayList Node))
-  (let [(mut out) (ArrayList::new [Node] (malloc-allocator))] (for [x xs] (push! (mut out) x)) out))
-(defn one-of [(b (ArrayList (ArrayList Node))) (k i64)] (-> Node) (get (get b k) 0))
-(defn all-of [(b (ArrayList (ArrayList Node))) (k i64)] (-> (ArrayList Node)) (get b k))
+  (let [(mut out) (no-nodes)] (for [x xs] (push! (mut out) x)) out))
+(defn row [(xs (ArrayList Node))] (-> (slice Node)) (slice xs))
 
-(defn fits? [(parts (ArrayList Pattern)) (kids (slice Node)) (b (mut (ArrayList (ArrayList Node))))] (-> bool)
-  (let [(mut spread) -1]
-    (for [i (range 0 (len parts))] (when (all? (get parts i)) (set! spread i)))
-    (if (< spread 0)
-        (and (= (len kids) (len parts)) (each-fits? parts 0 (len parts) kids 0 (mut b)))
-        (let [after (- (len parts) spread 1) many (- (len kids) spread after)]
-          (and (>= many 0)
-               (each-fits? parts 0 spread kids 0 (mut b))
-               (do (when (= (.kind (get parts spread)) ALL) (push! (mut b) (nodes (slice::new (p/index (data kids) spread) many)))) true)
-               (each-fits? parts (+ spread 1) (len parts) kids (+ spread many) (mut b)))))))
-(defn each-fits? [(parts (ArrayList Pattern)) (from i64) (to i64) (kids (slice Node)) (at i64) (b (mut (ArrayList (ArrayList Node))))] (-> bool)
-  (let [(mut all) true]
-    (for [i (range from to)] (when (and all (not (part-fits? (get parts i) (get kids (+ at (- i from))) (mut b)))) (set! all false)))
+(defn fits? [(c (ptr Compiling)) (parts (slice Pattern)) (spread i64) (kids (slice Node))] (-> bool)
+  (if (< spread 0)
+      (and (= (len kids) (len parts)) (each-fits? c parts 0 (len parts) kids 0))
+      (let [after (- (len parts) spread 1) many (- (len kids) spread after)]
+        (and (>= many 0)
+             (each-fits? c parts 0 spread kids 0)
+             (do (when (= (.kind (get parts spread)) ALL)
+                   (let [all (slice::new (p/index (data kids) spread) many)] (push! (field c parts) (Binding :one (Node :source (p/cast (ptr Source) 0) :id 0) :all all))))
+                 true)
+             (each-fits? c parts (+ spread 1) (len parts) kids (+ spread many))))))
+(defn each-fits? [(c (ptr Compiling)) (parts (slice Pattern)) (from i64) (to i64) (kids (slice Node)) (at i64)] (-> bool)
+  (let [(mut all) true (mut i) from]
+    (while (and all (< i to))
+      (when (not (part-fits? c (p/index (data parts) i) (get kids (+ at (- i from))))) (set! all false))
+      (set! i (+ i 1)))
     all))
-(defn part-fits? [(p Pattern) (kid Node) (b (mut (ArrayList (ArrayList Node))))] (-> bool)
-  (cond (= (.kind p) ONE) (do (push! (mut b) (nodes [kid])) true)
-        (= (.kind p) ANY) true
-        (= (.kind p) SHAPED)
-          (let [(mut is) false (mut own) (bindings)]
-            (for [x (.parts p)] (when (not is) (set! is (part-fits? x kid (mut own)))))
-            (when is (push! (mut b) (nodes [kid])))
-            is)        (= (.kind p) TEXT) (= (text kid) (.text p))
-        (and (= (.kind p) NODE) (!= (tag kid) (.text p)) (through? kid))
-          (part-fits? p (get (children kid) 0) (mut b))
-        (= (.kind p) NODE)
-          (and (= (tag kid) (.text p))
-               (let [kids (children kid)]
-                 (if (and (= (len kids) 0) (= (len (.parts p)) 1) (not (all? (get (.parts p) 0))))
-                     (part-fits? (get (.parts p) 0) kid (mut b))
-                     (fits? (.parts p) (slice kids) (mut b)))))
-        :else (panic "a pattern of no kind")))
+(defn part-fits? [(c (ptr Compiling)) (p (ptr Pattern)) (kid Node)] (-> bool)
+  (let [kind (.kind p)]
+    (cond (= kind ONE) (do (push! (field c parts) (Binding :one kid :all (no-row))) true)
+          (= kind ANY) true
+          (= kind SHAPED)
+            (let [(mut is) false]
+              (for [i (range 0 (len (.parts p)))] (when (not is) (set! is (part-fits? c (p/index (data (.parts p)) i) kid))))
+              (when is (push! (field c parts) (Binding :one kid :all (no-row))))
+              is)
+          (= kind TEXT) (= (text kid) (.text p))
+          (!= kind NODE) (panic "a pattern of no kind")
+          (= (tag-number kid) (.tag p))
+            (let [kids (children kid)]
+              (if (and (= (len kids) 0) (= (len (.parts p)) 1) (< (.spread p) 0))
+                  (part-fits? c (p/index (data (.parts p)) 0) kid)
+                  (fits? c (.parts p) (.spread p) kids)))
+          (through? kid) (part-fits? c p (get (children kid) 0))
+          :else false)))
+;;; Whether the node fits one of the patterns of list `k`.
+(defn fits-one? [(c (ptr Compiling)) (n Node) (k i64)] (-> bool)
+  (let [l (elem (field (load (field c tables)) lists) k) by (get (.by-tag l) (tag-number n))]
+    (cond (= by NO) false
+          (= by YES) true
+          (= by THROUGH) (let [kids (children n)] (and (= (len kids) 1) (fits-one? c (get kids 0) k)))
+          :else (let [(mut is) false]
+                  (for [i (range 0 (len (.all l)))] (when (not is) (set! is (part-fits? c (p/index (data (.all l)) i) n))))
+                  is))))
 ;;; How many of the nodes fit one of the patterns.
-(defn count-of [(kids (ArrayList Node)) (shapes (slice Pattern))] (-> i64)
-  (let [(mut n) 0]
-    (for [k kids]
-      (let [(mut is) false (mut own) (bindings)]
-        (for [x shapes] (when (not is) (set! is (part-fits? x k (mut own)))))
-        (when is (set! n (+ n 1)))))
-    n))
+(defn count-of [(c (ptr Compiling)) (kids (slice Node)) (k i64)] (-> i64)
+  (let [(mut n) 0] (for [x kids] (when (fits-one? c x k) (set! n (+ n 1)))) n))
 ;;; The nodes that fit a shape in these, however deep, as they are written: in none of a shape `stop`, or, `only`, in
 ;;; no others. What is in one that fits is not looked at.
-(defn gather [(from (ArrayList Node)) (want (slice Pattern)) (stop (slice Pattern)) (only bool)] (-> (ArrayList Node))
-  (let [(mut out) (no-nodes)] (for [n from] (gather! n want stop only (mut out))) out))
-(defn gather! [(n Node) (want (slice Pattern)) (stop (slice Pattern)) (only bool) (out (mut (ArrayList Node)))] (-> void)
-  (cond (fits-one? n want) (push! (mut out) n)
-        (= (fits-one? n stop) only) (for [k (children n)] (gather! k want stop only (mut out)))
+(defn gather [(c (ptr Compiling)) (from (slice Node)) (want i64) (stop i64) (only bool)] (-> (slice Node))
+  (let [(mut out) (no-nodes) has (.has (get (.lists (load (.tables c))) want))] (for [n from] (gather! c n want has stop only (mut out))) (row out)))
+(defn gather! [(c (ptr Compiling)) (n Node) (want i64) (wanted i64) (stop i64) (only bool) (out (mut (ArrayList Node)))] (-> void)
+  (cond (= (& (has n) wanted) 0) (do)
+        (fits-one? c n want) (push! (mut out) n)
+        (= (fits-one? c n stop) only) (for [k (children n)] (gather! c k want wanted stop only (mut out)))
         :else (do)))
-(defn fits-one? [(n Node) (shapes (slice Pattern))] (-> bool)
-  (let [(mut is) false (mut own) (bindings)]
-    (for [x shapes] (when (not is) (set! is (part-fits? x n (mut own)))))
-    is))
+(defn gather-in [(c (ptr Compiling)) (from Node) (want i64) (stop i64) (only bool)] (-> (slice Node))
+  (let [one (p/cast (ptr Node) (heap/memory! (p/sizeof Node)))] (store! one from) (gather c (slice::new one 1) want stop only)))
 (defn no-meaning [(at Node) (tag String)] (-> i64)
   (panic "line {}: no meaning of a {} fits it" (line at) tag))
 (defn names [(xs (slice String))] (-> (slice String)) xs)
@@ -579,13 +695,15 @@
     (strtod at (p/cast (ptr (ptr i8)) 0))))
 
 ;;; ---- what the meanings' Coil calls besides ------------------------------------------------------------
-;;; Whether the parts of a node fit: one that has none fits a pattern of one part as if it were its own.
-(defn fits-top? [(parts (slice Pattern)) (at Node) (kids (slice Node)) (b (mut (ArrayList (ArrayList Node))))] (-> bool)
-  (let [(mut all) (ArrayList::new [Pattern] (malloc-allocator))]
-    (for [x parts] (push! (mut all) x))
-    (if (and (= (len kids) 0) (= (len all) 1) (not (all? (get all 0))))
-        (part-fits? (get all 0) at (mut b))
-        (fits? all kids (mut b)))))
+;;; Whether the parts of a node fit list `k`: one that has none fits a pattern of one part as if it were its own.
+;;; Where they do not, nothing is named.
+(defn fits-top? [(c (ptr Compiling)) (k i64) (at Node) (kids (slice Node))] (-> bool)
+  (let [l (elem (field (load (field c tables)) lists) k) from (len (.parts c))
+        is (if (and (= (len kids) 0) (= (len (.all l)) 1) (< (.spread l) 0))
+               (part-fits? c (p/index (data (.all l)) 0) at)
+               (fits? c (.all l) (.spread l) kids))]
+    (when (not is) (set! (.len (field c parts)) from))
+    is))
 ;;; A place that something gave: -1 is where nothing was.
 (defn given [(place i64)] (-> i64)
   (when (< place 0) (panic "a meaning gives nothing where a value is wanted"))
@@ -606,15 +724,12 @@
 ;;; ---- a program --------------------------------------------------------------------------------------------
 (extern exit :cc (cc/NativeCc::C) [i32] (-> void))
 ;;; The tree the grammar makes of a program's text, or the program ends with what is wrong there.
-(defn parse [(notation String) (through (ArrayList String)) (once (ArrayList String)) (within String) (skip String) (token String) (behind String)
-             (path String) (program String)] (-> (ptr Source))
-  (let [a (malloc-allocator)]
-    (match (grammar/read notation a)
-      (Err [d] (panic "the grammar of the language: {}" (.message d)))
-      (Ok [g]
-        (let [r (parse/recovery g within skip token behind) parsed (parse/parse g r program (ArrayList::new [i64] a))]
-          (box! a Source (Source :path path :text program :tree (.tree parsed) :through through :once once :lines (line-starts program)
-                                 :grammar g :recovery r :errors (.errors parsed))))))))
+(defn parse [(t (ptr Tables)) (path String) (program String)] (-> (ptr Source))
+  (let [a (malloc-allocator) parsed (parse/parse (.grammar t) (.recovery t) program (ArrayList::new [i64] a)) no (p/cast (ptr i64) 0)
+        s (box! a Source (Source :path path :text program :tree (.tree parsed) :tables t :lines (line-starts program) :errors (.errors parsed)
+                                 :tags no :kids (p/cast (ptr Node) 0) :starts no :counts no :has no))]
+    (index! s)
+    s))
 (defn broken? [(s (ptr Source))] (-> bool) (> (len (.errors s)) 0))
 
 ;;; What a program that is refused says, in the order of where it is: errors of the grammar, or
@@ -632,7 +747,7 @@
 (defn refused-said [(s (ptr Source)) (c (ptr Compiling))] (-> (ArrayList Said))
   (let [a (malloc-allocator) (mut at) (ArrayList::new [i64] a)]
     (for [r (.refusals c)] (push! (mut at) (.position r)))
-    (let [again (parse/parse (.grammar s) (.recovery s) (.text s) at) (mut out) (said-of s (.errors again))]
+    (let [again (parse/parse (.grammar (.tables s)) (.recovery (.tables s)) (.text s) at) (mut out) (said-of s (.errors again))]
       (for [r (.refusals c)]
         (push! (mut out) (Said :at (.position r) :line (.line r) :token (.at r) :message (.message r) :end false :bare false)))
       ; In order, by where each is.

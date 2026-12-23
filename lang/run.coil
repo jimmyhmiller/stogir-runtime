@@ -32,7 +32,9 @@
                   ; whether what is built is only done where a test says so.
                   (partial (ptr bool)) (wrote (ptr bool)) (returns String) (branch bool)
                   ; Parts that are done before what they are in, each by its node, and its name (`first-run!`).
-                  (ran (ArrayList Name))])
+                  (ran (ArrayList Name))
+                  ; The calls whose errors are caught there (`caught!`), by their nodes.
+                  (tries (ArrayList i64))])
 (defn built? [(s Scope)] (-> bool) (= (.way s) BUILT))
 ;;; A word of the vocabulary, said of `with`.
 (defn does [(s Scope) (word String) (with String)] (-> String)
@@ -70,13 +72,13 @@
 (defn never? [(t Type)] (-> bool) (types/same? t (Type::Never)))
 
 (defn scope [(m (ptr Model)) (gives Type)] (-> Scope) (Scope :m m :names (list [Name]) :gives gives :way DONE :refused (p/cast (ptr bool) 0) :allocates (p/cast (ptr bool) 0) :depth 0 :paths (list [Name]) :tails (list [i64])
-         :partial (p/cast (ptr bool) 0) :wrote (p/cast (ptr bool) 0) :returns "" :branch false :ran (list [Name])))
+         :partial (p/cast (ptr bool) 0) :wrote (p/cast (ptr bool) 0) :returns "" :branch false :ran (list [Name]) :tries (list [i64])))
 (defn copy [(s Scope)] (-> Scope)
   (let [(mut names) (list [Name]) (mut paths) (list [Name])]
     (for [n (.names s)] (push! (mut names) n))
     (for [n (.paths s)] (push! (mut paths) n))
     (Scope :m (.m s) :names names :gives (.gives s) :way (.way s) :refused (.refused s) :allocates (.allocates s) :depth (.depth s) :paths paths :tails (.tails s)
-           :partial (.partial s) :wrote (.wrote s) :returns (.returns s) :branch (.branch s) :ran (.ran s))))
+           :partial (.partial s) :wrote (.wrote s) :returns (.returns s) :branch (.branch s) :ran (.ran s) :tries (.tries s))))
 (defn flag! [(at (ptr bool))] (-> void) (when (!= (p/cast i64 at) 0) (store! at true)))
 (defn flag? [(at (ptr bool))] (-> bool) (and (!= (p/cast i64 at) 0) (load at)))
 ;;; What is built makes objects, which it then has to let go of: a change, as any other.
@@ -282,6 +284,7 @@
                             :else (format a "(fail/raise! {})" (fit s n x (Type::Any)))))
                     (Type::Never)))))
       (= t "new") (new! (mut s) n)
+      (= t "caught") (caught! (mut s) n)
       (= t "array")
         (do (done-only s n "a new buffer")
         (let [type (model/type-of (load (.m s)) (tree/child n 0)) room (wanted! (mut s) (tree/child n 1) (Type::Int))]
@@ -624,10 +627,25 @@
   (let [a (expansion-allocator) (mut tail) false]
     (for [t (.tails s)] (when (= t (.id n)) (set! tail true)))
     (cond (or (not (.throws (load (.m s)))) (built? s)) code
+          (caught-there? s n) code
           (and tail (and (types/same? type (Type::Any)) (types/same? (.gives s) (Type::Any)))) code
           (or (never? type) (types/same? type (nothing))) (format a "(do {} (when (fail/raised?) {}))" code (goes-out s))
           (types/same? type (Type::Any)) (format a "(let [r- {}] (when (= r- heap/RAISED) {}) r-)" code (goes-out s))
           :else (format a "(let [r- {}] (when (fail/raised?) {}) r-)" code (goes-out s)))))
+;;; Whether an error that goes out of `n` is looked for by what it is in.
+(defn caught-there? [(s Scope) (n Node)] (-> bool) (let [(mut is) false] (for [t (.tries s)] (when (= t (.id n)) (set! is true))) is))
+;;; `try f(…) catch e { … }`: only a call by itself, so that nothing is left half made.
+(defn caught! [(s (mut Scope)) (n Node)] (-> Made)
+  (done-only s n "catching an error")
+  (when (not (.throws (load (.m s)))) (tree/fail n "errors are caught this way where they go out by what functions give (throws)"))
+  (let [a (expansion-allocator) call (inner (tree/child n 0)) (mut own) (copy s)]
+    (when (not (raises? (.m s) call)) (tree/fail n "nothing that this does raises an error"))
+    (push! (mut (.tries own)) (.id call))
+    (let [x (made! (mut own) call) (mut then) (copy s) code (declare! (mut then) (tree/text (tree/child n 1)) (Type::Any)) y (block! (mut then) (tree/child n 2))]
+      (if (types/same? (.type x) (nothing))
+          (made (format a "(do {} (when (fail/raised?) (let [(mut {}) (fail/caught!)] {})))" (.code x) code (.code y)) (nothing))
+          (let [type (wider s n (.type x) (.type y))]
+            (made (format a "(let [tried- {}] (if (fail/raised?) (let [(mut {}) (fail/caught!)] {}) {}))" (.code x) code (fit s n y type) (fit s n (made "tried-" (.type x)) type)) type))))))
 ;;; Whether what `n` says may raise an error, itself or in what it calls.
 (defn raises? [(m (ptr Model)) (n Node)] (-> bool)
   (let [t (tree/tag n)]
@@ -697,7 +715,7 @@
   (cond (types/reference? t) "hold-object!"
         (word? t) "hold-value!"
         :else (match t (Type::Bytes [] "hold-bytes!") (Type::Words [] "hold-words!") (Type::Fiber [] "hold-fiber!")
-                (Type::Many [of] (cond (types/reference? (load of)) "hold-references!" (types/same? (load of) (Type::Int)) "hold-plains!" :else "hold-values!"))
+                (Type::Many [of] (cond (types/reference? (load of)) "hold-references!" (types/plain? (load of)) "hold-plains!" :else "hold-values!"))
                 (_ ""))))
 ;;; What is called by a name, and is no function of the description.
 (defn vocabulary? [(n Node)] (-> bool)
@@ -814,7 +832,7 @@
   (match (.type of)
     (Type::Many [type]
       (let [address (does s "slot" (both (.code of) (wanted! (mut s) (tree/child part 0) (Type::Int))))]
-        (made (if (types/reference? (load type)) (does s "as-references" address) address) (load type))))
+        (made (cond (types/reference? (load type)) (does s "as-references" address) (types/same? (load type) (Type::Float)) (does s "as-floats" address) :else address) (load type))))
     (_ (tree/fail part "only a buffer has places"))))
 
 (defn call! [(s (mut Scope)) (name Node) (args Node)] (-> Made)

@@ -107,6 +107,8 @@
 
 ;;; The same place, where it holds an object or none.
 (defn as-references [(at (ptr i64))] (-> (ptr (ptr Object))) (p/cast (ptr (ptr Object)) at))
+;;; Or a number.
+(defn as-floats [(at (ptr i64))] (-> (ptr f64)) (p/cast (ptr f64) at))
 
 ;;; ---- making and collecting ---------------------------------------------------------------------
 ;;; What a word of an object is, to the collector.

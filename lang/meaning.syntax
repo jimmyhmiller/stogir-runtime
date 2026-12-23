@@ -66,7 +66,7 @@ Unless   = @unless('unless' Test) | @when('if' Test);
 # no value yet (unset), or one of the name anywhere (own): of this function. Whether a variable, of this function or
 # one around it, may have no value yet (early), or is of a kind; whether there is such a region around (inside);
 # whether there are any of many parts (any); and whether the function made here is of a kind itself, and not one around
-# it (doing), as `as` says of its closure.
+# it (doing), as `as` says of its closure, with `_all` after it or not.
 Test     = @within('within' Name) | @looping('looping') | @own('own' Variable1) | @truth('truth' '(' Expr ')') | @same('same' Name Name)
          | @inside('inside' Mark @among(('in' Mark)?)) | @early('early' Variable1) | @kinded('kind' Variable1 Name) | @some('any' Name) | @doing('doing' Name)
          | @declared('declared' Variable1) | @unset('unset' Variable1);
@@ -76,8 +76,9 @@ Declare  = @declare('declare' Variable1 (@after('=') | @before('then')) Expr ('e
 Variable = @assigned('variable' Variable1 '=' Expr ('else' Expr)?) | @variable('variable' Variable1 ('else' Expr)?);
 Variable1 = @symbol(String) | @symbol(Name);
 # `with`: the name of what it is entered with first. `taking`: the name of a parameter it has before
-# those the program names.
-Closure  = @closure('closure' Name 'of' Variable1 @within(('as' Name)?) ('with' @slot(String))? ('taking' @takes(String))?);
+# those the program names; that may be only where there are any of some parts, and then the function is of the
+# kind named so with `_all` after it.
+Closure  = @closure('closure' Name 'of' Variable1 @within(('as' Name)?) ('with' @slot(String))? ('taking' @takes(String @only(('if' 'any' Name ('or' 'any' Name)*)?)))?);
 # For each native function of the language: its name, the value it is, and what is done with them.
 Natives  = @natives('natives' Name Name Block);
 # Of the text of a part: a number, an object that is that text, or what a function of the runtime makes of it.

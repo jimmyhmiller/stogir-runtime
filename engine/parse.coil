@@ -13,6 +13,8 @@
 (import "coil.langkit.peg" :as peg :use [Op Node Tree])
 (import "coil.langkit.source" :use [Span])
 (import "coil.slice" :use [subslice])
+(import "coil.primitive" :as p)
+(import "stogir-runtime.engine.heap" :as heap)
 
 ;;; Some of a program's text, which is bytes: nothing says that they are UTF-8, or that a piece ends
 ;;; where one of its characters does.
@@ -24,8 +26,8 @@
 
 ;;; What the parse is to do where the language says: the rule each recovery is in, the rule
 ;;; that passes over what is wrong, and the rule that says what a token is. `behind`: the rule that looks at the
-;;; space passed just before (`behind RULE`), or -1.
-(defstruct Recovery [(within i64) (skip i64) (token i64) (behind i64)])
+;;; space passed just before (`behind RULE`), or -1. `firsts`: what each expression may begin with (`firsts-of`).
+(defstruct Recovery [(within i64) (skip i64) (token i64) (behind i64) (firsts (ptr i64))])
 
 (defstruct State
   [(g peg/Grammar) (input String) (pos i64) (nodes (ArrayList Node))
@@ -48,7 +50,63 @@
 ;;; Where the language says nowhere (`within` is ""), nothing more is said after the first error.
 (defn recovery [(g peg/Grammar) (within String) (skip String) (token String) (behind String)] (-> Recovery)
   (Recovery :within (if (= within "") -1 (rule-named g within)) :skip (if (= within "") -1 (rule-named g skip)) :token (rule-named g token)
-            :behind (if (= behind "") -1 (rule-named g behind))))
+            :behind (if (= behind "") -1 (rule-named g behind)) :firsts (firsts-of g (if (= behind "") -1 (rule-named g behind)))))
+
+;;; ---- what an expression may begin with -----------------------------------------------------------
+;;; Of each, five words: a bit for each byte that it may begin with, and whether it may match with none taken
+;;; (or say an error, and be taken to). One that begins with none of the bytes there fails at once (`run!`).
+(const WORDS 5)
+(defn first-of [(firsts (ptr i64)) (id i64) (word i64)] (-> (ptr i64)) (p/index firsts (+ (* id WORDS) word)))
+(defn begins? [(firsts (ptr i64)) (id i64) (byte i64)] (-> bool) (!= (& (>> (load (first-of firsts id (/ byte 64))) (% byte 64)) 1) 0))
+(defn empty? [(firsts (ptr i64)) (id i64)] (-> bool) (!= (load (first-of firsts id 4)) 0))
+(defn firsts-of [(g peg/Grammar) (behind i64)] (-> (ptr i64))
+  (let [n (len (.exprs g)) firsts (p/cast (ptr i64) (heap/memory! (* 8 WORDS (+ n 1)))) (mut changed) true]
+    (for [i (range 0 (* WORDS (+ n 1)))] (store! (p/index firsts i) 0))
+    ; Till nothing more is found: a rule may be in itself.
+    (while changed
+      (set! changed false)
+      (for [id (range 0 n)]
+        (let [(mut now) (First :a 0 :b 0 :c 0 :d 0 :empty 0)]
+          (match (.op (get (.exprs g) id))
+            (Literal [lit] (if (= (len lit) 0) (set! (.empty now) 1) (byte! (mut now) (cast i64 (get lit 0)))))
+            (ByteRange [lo hi] (for [b (range (cast i64 lo) (+ (cast i64 hi) 1))] (byte! (mut now) b)))
+            (AnyByte [] (for [b (range 0 256)] (byte! (mut now) b)))
+            (Sequence [a b] (do (set! (.empty now) 1) (after! (mut now) firsts a) (after! (mut now) firsts b)))
+            (Choice [a b] (do (or! (mut now) firsts a) (or! (mut now) firsts b)))
+            (SequenceOf [start count] (do (set! (.empty now) 1) (for [k (range start (+ start count))] (after! (mut now) firsts (get (.items g) k)))))
+            (ChoiceOf [start count] (for [k (range start (+ start count))] (or! (mut now) firsts (get (.items g) k))))
+            (Call [r]
+              (let [rule (get (.rules g) r)]
+                (or! (mut now) firsts (.body rule))
+                ; One with a sentence is taken to match where it does not, and the one that looks behind takes nothing.
+                (when (or (= r behind) (and (.labeled rule) (> (len (.label rule)) 0))) (set! (.empty now) 1))))
+            (Token [lit _ _] (if (= (len lit) 0) (set! (.empty now) 1) (byte! (mut now) (cast i64 (get lit 0)))))
+            (Many [a] (do (or! (mut now) firsts a) (set! (.empty now) 1)))
+            (Maybe [a] (do (or! (mut now) firsts a) (set! (.empty now) 1)))
+            (Ahead [_] (set! (.empty now) 1))
+            (Not [_] (set! (.empty now) 1))
+            (Capture [_ a] (or! (mut now) firsts a)))
+          (for [k (range 0 WORDS)]
+            (let [at (first-of firsts id k) x (cond (= k 0) (.a now) (= k 1) (.b now) (= k 2) (.c now) (= k 3) (.d now) :else (.empty now))]
+              (when (!= (load at) x) (store! at x) (set! changed true)))))))
+    firsts))
+(defstruct First [(a i64) (b i64) (c i64) (d i64) (empty i64)])
+(defn byte! [(f (mut First)) (b i64)] (-> void)
+  (let [bit (<< 1 (% b 64))]
+    (cond (< b 64) (set! (.a f) (| (.a f) bit)) (< b 128) (set! (.b f) (| (.b f) bit)) (< b 192) (set! (.c f) (| (.c f) bit)) :else (set! (.d f) (| (.d f) bit)))))
+(defn or! [(f (mut First)) (firsts (ptr i64)) (id i64)] (-> void)
+  (bytes! (mut f) firsts id)
+  (when (empty? firsts id) (set! (.empty f) 1)))
+(defn bytes! [(f (mut First)) (firsts (ptr i64)) (id i64)] (-> void)
+  (set! (.a f) (| (.a f) (load (first-of firsts id 0))))
+  (set! (.b f) (| (.b f) (load (first-of firsts id 1))))
+  (set! (.c f) (| (.c f) (load (first-of firsts id 2))))
+  (set! (.d f) (| (.d f) (load (first-of firsts id 3)))))
+;;; What comes next in a row, all of which so far may take nothing (`empty`).
+(defn after! [(f (mut First)) (firsts (ptr i64)) (id i64)] (-> void)
+  (when (!= (.empty f) 0)
+    (bytes! (mut f) firsts id)
+    (when (not (empty? firsts id)) (set! (.empty f) 0))))
 
 ;;; ---- running the tables ----------------------------------------------------------------------
 (defn token! [(s (mut State)) (start i64)] (-> void)
@@ -183,6 +241,9 @@
 
 ;;; A failed expression is undone: where the parse is, what it made, and what it found wrong.
 (defn run! [(id i64) (s (mut State))] (-> bool)
+  (let [firsts (.firsts (.recovery s))]
+    (if (or (empty? firsts id) (and (< (.pos s) (len (.input s))) (begins? firsts id (cast i64 (get (.input s) (.pos s)))))) (run-there! id (mut s)) false)))
+(defn run-there! [(id i64) (s (mut State))] (-> bool)
   (let [pos (.pos s) size (len (.nodes s)) last (.last s) said (len (.errors s)) quiet (.quiet s)]
     (when (>= (.depth s) DEPTH) (panic "the program nests deeper than the parser goes ({})" DEPTH))
     (set! (.depth s) (+ (.depth s) 1))

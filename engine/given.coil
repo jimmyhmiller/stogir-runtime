@@ -3,6 +3,7 @@
 (module stogir-runtime.engine.given)
 (import "coil.cc" :as cc)
 (import "coil.primitive" :as p)
+(import "coil.string" :as str)
 (import "stogir-runtime.engine.heap" :as heap :use [Bytes])
 (import "stogir-runtime.engine.text" :as text)
 (import "stogir-runtime.engine.symbols" :as symbols)
@@ -92,7 +93,29 @@
 (extern exit :cc (cc/NativeCc::C) [i32] (-> void))
 (defn end_program [(status i64)] (-> void) (exit (cast i32 status)))
 (extern time :cc (cc/NativeCc::C) [(ptr i8)] (-> i64))
+;;; Nothing is done for so long.
+(extern nanosleep :cc (cc/NativeCc::C) [(ptr Time) (ptr Time)] (-> i32))
+(defn wait_seconds [(x f64)] (-> void)
+  (when (> x 0.0)
+    (let [whole (floor x) (mut t) (Time :seconds (cast i64 whole) :nanoseconds (cast i64 (* (- x whole) 1000000000.0)))]
+      ; Where a signal ends it, `t` says how long is left.
+      (while (!= (nanosleep (mut t) (mut t)) (: 0 i32)) (do)))))
 (defn seconds_since_1970 [] (-> f64) (cast f64 (time (p/cast (ptr i8) 0))))
+;;; The same in milliseconds, whole ones.
+(defn milliseconds_since_1970 [] (-> f64)
+  (let [(mut t) (Time :seconds 0 :nanoseconds 0)]
+    (when (!= (clock_gettime (: 0 i32) (mut t)) (: 0 i32)) (panic "the machine does not say what time it is"))
+    (floor (+ (* (cast f64 (.seconds t)) 1000.0) (/ (cast f64 (.nanoseconds t)) 1000000.0)))))
+;;; How many seconds the clocks here are ahead of the world's, at a time in seconds since 1970; and what that zone
+;;; is called then. C's struct tm is nine numbers of 32 bits, and then those two, on every machine there is here.
+(extern localtime_r :cc (cc/NativeCc::C) [(ptr i64) (ptr i8)] (-> (ptr i8)))
+(defstruct Moment [(first i64) (second i64) (third i64) (fourth i64) (last i64) (ahead i64) (zone (ptr i8))])
+(defn moment-at [(x f64)] (-> Moment)
+  (let [(mut at) (cast i64 x) (mut t) (zeroed Moment)]
+    (when (= (p/cast i64 (localtime_r (mut at) (p/cast (ptr i8) (mut t)))) 0) (panic "the machine does not say what time it is here"))
+    t))
+(defn zone_ahead [(x f64)] (-> i64) (.ahead (moment-at x)))
+(defn zone_name [(x f64)] (-> heap/Bytes) (text/of (str/from-cstr (.zone (moment-at x)))))
 (extern clock :cc (cc/NativeCc::C) [] (-> i64))
 (defn seconds_run [] (-> f64) (/ (cast f64 (clock)) 1000000.0))
 
