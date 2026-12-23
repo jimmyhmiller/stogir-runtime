@@ -118,6 +118,7 @@
 ;;; The word that is `f` to a language.
 (defn code! [(f ir/Function)] (-> i64)
   (ir/check f)
+  (for [i (.code f)] (when (= (.op i) ir/CONSTANT) (heap/stays! (.word i)) (do)))
   (let [c (box! (malloc-allocator) Compiled (Compiled :entry (compile/stub (field (program) compiler)) :function f :code (p/cast (ptr compile/Made) 0) :level -1 :encoded false :chunk (zeroed bytecode/Chunk)
                                                       :loops (ArrayList::new [Entered] (malloc-allocator)) :entries 0 :misses 0 :remade 0))]
     (functions)
@@ -192,6 +193,15 @@
 ;;; The level of code a function is to be run at now.
 (defn level [(p (ptr Program)) (c (ptr Compiled))] (-> i64)
   (if (or (= (.way p) TIERS) (> (.entries c) (.warm p))) compile/BETTER compile/FIRST))
+;;; Code has what sites remember written in it, which is to move no more then: where some of it is, there is a
+;;; collection first. A function is entered here, which may collect in any case, with `words`, `n` of them.
+(defn settle! [(words (ptr i64)) (n i64)] (-> void)
+  (when (site/young?)
+    (let [h (heap/heap) collects (.collects h) held (heap/holds)]
+      (when (not (.can-collect h)) (panic "code is to be made of what may move, and nothing says how to collect (collect/start!)"))
+      (heap/hold-words! (Words :at words :count n))
+      (collects)
+      (heap/unhold! held))))
 ;;; Code of `c` at `level`, of the whole function or of a loop alone (`until`, as compile-for! has
 ;;; it), which stays as long as the program does: frames of it may be found after other code of it
 ;;; is made.
@@ -203,6 +213,7 @@
 (defn compiled! [(p (ptr Program)) (c (ptr Compiled)) (word i64) (words (ptr i64))] (-> i64)
   (let [l (level p c)]
     (when (!= (.level c) l)
+      (settle! words (.params (.function c)))
       (set! (.code c) (made! p c word l 0))
       (set! (.level c) l)
       ; Code as good as it gets is called straight from compiled code from now on.
@@ -256,6 +267,9 @@
   (let [(mut code) (p/cast (ptr compile/Made) 0)]
     (for [e (.loops c)] (when (= (.at e) at) (set! code (.code e))))
     (when (= (p/cast i64 code) 0)
+      ; Of what is above its places, no one says what it is by now.
+      (frames/words! activation places (.places (.function c)))
+      (settle! places (.places (.function c)))
       (set! code (made-for! p c word compile/BETTER at until))
       (push! (field c loops) (Entered :at at :code code)))
     (frames/compiled! activation)

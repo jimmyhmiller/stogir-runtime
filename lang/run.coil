@@ -30,7 +30,9 @@
                   ; `wrote`, where it has changed something by then, after which nothing may be; `returns`, the
                   ; meeting of what the function built in place gives where it returns (none: ""); and `branch`,
                   ; whether what is built is only done where a test says so.
-                  (partial (ptr bool)) (wrote (ptr bool)) (returns String) (branch bool)])
+                  (partial (ptr bool)) (wrote (ptr bool)) (returns String) (branch bool)
+                  ; Parts that are done before what they are in, each by its node, and its name (`first-run!`).
+                  (ran (ArrayList Name))])
 (defn built? [(s Scope)] (-> bool) (= (.way s) BUILT))
 ;;; A word of the vocabulary, said of `with`.
 (defn does [(s Scope) (word String) (with String)] (-> String)
@@ -68,13 +70,13 @@
 (defn never? [(t Type)] (-> bool) (types/same? t (Type::Never)))
 
 (defn scope [(m (ptr Model)) (gives Type)] (-> Scope) (Scope :m m :names (list [Name]) :gives gives :way DONE :refused (p/cast (ptr bool) 0) :allocates (p/cast (ptr bool) 0) :depth 0 :paths (list [Name]) :tails (list [i64])
-         :partial (p/cast (ptr bool) 0) :wrote (p/cast (ptr bool) 0) :returns "" :branch false))
+         :partial (p/cast (ptr bool) 0) :wrote (p/cast (ptr bool) 0) :returns "" :branch false :ran (list [Name])))
 (defn copy [(s Scope)] (-> Scope)
   (let [(mut names) (list [Name]) (mut paths) (list [Name])]
     (for [n (.names s)] (push! (mut names) n))
     (for [n (.paths s)] (push! (mut paths) n))
     (Scope :m (.m s) :names names :gives (.gives s) :way (.way s) :refused (.refused s) :allocates (.allocates s) :depth (.depth s) :paths paths :tails (.tails s)
-           :partial (.partial s) :wrote (.wrote s) :returns (.returns s) :branch (.branch s))))
+           :partial (.partial s) :wrote (.wrote s) :returns (.returns s) :branch (.branch s) :ran (.ran s))))
 (defn flag! [(at (ptr bool))] (-> void) (when (!= (p/cast i64 at) 0) (store! at true)))
 (defn flag? [(at (ptr bool))] (-> bool) (and (!= (p/cast i64 at) 0) (load at)))
 ;;; What is built makes objects, which it then has to let go of: a change, as any other.
@@ -94,7 +96,8 @@
 (const DEEPEST 3)
 (defn declare! [(s (mut Scope)) (name String) (type Type)] (-> String)
   ; A Coil name of its own, so that no name of a description is one of Coil's.
-  (let [code (cat "v-" name)]
+  ; One that another has already is there besides it: the collector may change what either says.
+  (let [code (if (named? (load s) name) (format (expansion-allocator) "v-{}-{}" name (len (.names s))) (cat "v-" name))]
     (push! (mut (.names s)) (Name :name name :code code :type type :held type))
     code))
 (defn named? [(s Scope) (name String)] (-> bool)
@@ -174,6 +177,59 @@
       n))
 
 (defn made! [(s (mut Scope)) (whole Node)] (-> Made)
+  (let [n (inner whole) (mut at) -1]
+    (for [i (range 0 (len (.ran s)))] (when (= (.name (get (.ran s) i)) (digits (.id n))) (set! at i)))
+    (cond (>= at 0) (made (.code (get (.ran s) at)) (.type (get (.ran s) at)))
+          (built? s) (made-in! (mut s) n)
+          :else (first-run! (mut s) n))))
+;;; What runs functions of the program may have the collector move what names say, so where an expression has a part that does,
+;;; that is done first, and the names beside it are read after it, which is the same: they are the function's own.
+;;; What else comes before it would be made first, and nothing would hold it.
+(defn first-run! [(s (mut Scope)) (n Node)] (-> Made)
+  (let [a (expansion-allocator) (mut parts) (parts-of n) (mut at) -1]
+    (for [i (range 0 (len parts))] (when (runs? (.m s) (get parts i)) (set! at i)))
+    (if (or (<= at 0) (not (moves-before? s parts at))) (made-in! (mut s) n)
+        (let [part (inner (get parts at)) x (made! (mut s) part) code (format a "ran-{}" (.id part)) (mut own) (copy s)]
+          (for [i (range 0 at)]
+            (when (not (plain? (.m s) (get parts i)))
+              (tree/fail (get parts i) "what comes after this may run the program, and nothing holds this meanwhile: give it a name first (let)")))
+          (let [(mut ran) (list [Name])]
+            (for [r (.ran s)] (push! (mut ran) r))
+            (push! (mut ran) (Name :name (digits (.id part)) :code code :type (.type x) :held (.type x)))
+            (set! (.ran own) ran))
+          (let [y (made-in! (mut own) n)]
+            (made (format a "(let [{} {}] {})" code (.code x) (if (= (.code y) "") "(do)" (.code y))) (.type y)))))))
+;;; Whether one of the parts before the `at`th is anything the collector moves.
+(defn moves-before? [(s Scope) (parts (ArrayList Node)) (at i64)] (-> bool)
+  (let [(mut is) false]
+    (for [i (range 0 at)] (when (!= (hold-word (type-done s (get parts i))) "") (set! is true)))
+    is))
+;;; The expressions that `n` is made of, in the order they are made in, where they are all made before any of them is used.
+(defn parts-of [(n Node)] (-> (ArrayList Node))
+  (let [(mut out) (list [Node]) t (tree/tag n)]
+    (cond
+      (or (= t "sum") (= t "term")) (for [i (range 0 (tree/count-of n))] (when (= (% i 2) 0) (push! (mut out) (tree/child n i))))
+      (= t "test") (when (not (tree/tag? (tree/child n 1) "kind")) (push! (mut out) (tree/child n 0)) (push! (mut out) (tree/child n 2)))
+      (= t "new") (for [g (tree/children n)] (when (tree/tag? g "init") (push! (mut out) (tree/child g 1))))
+      (= t "template") (for [g (tree/children n)] (when (tree/tag? g "hole") (push! (mut out) (tree/child g 0))))
+      (or (= t "enter") (= t "again"))
+        (let [post (inner (tree/child n 0)) count (tree/count-of post)]
+          (when (tree/tag? post "post")
+            (when (= t "enter") (push! (mut out) (tree/child post 0)))
+            (arguments! (mut out) (tree/child post (- count 1)))))
+      (= t "post")
+        (let [last (tree/child n (- (tree/count-of n) 1)) first (tree/child n 0)]
+          (cond (tree/tag? last "args") (arguments! (mut out) last)
+                (tree/tag? last "at") (do (push! (mut out) first) (push! (mut out) (tree/child last 0)))
+                :else (do)))
+      :else (do))
+    out))
+(defn arguments! [(out (mut (ArrayList Node))) (args Node)] (-> void)
+  (for [g (tree/children args)]
+    (when (tree/tag? g "spread")
+      (push! (mut out) (tree/child g 0)))
+    (when (not (tree/tag? g "spread")) (push! (mut out) g))))
+(defn made-in! [(s (mut Scope)) (whole Node)] (-> Made)
   (let [a (expansion-allocator) n (inner whole) t (tree/tag n)]
     (cond
       (= t "number") (if (contains? (tree/text n) ".") (made (literal s "float" (tree/text n)) (Type::Float)) (made (literal s "int" (tree/text n)) (Type::Int)))
@@ -366,8 +422,14 @@
         ; A function by its name; but a name that is given here is of a value.
         called (and (tree/tag? first "name") (and (> end 1) (and (tree/tag? (get parts 1) "args") (not (named? s (tree/text first))))))
         (mut x) (if called (call! (mut s) first (get parts 1)) (made! (mut s) first))]
+    (when (not (built? s))
+      (for [i (range 1 end)]
+        (let [part (get parts i)]
+          (when (and (any-runs? (.m s) part) (or (and (tree/tag? part "at") (or (< i (- end 1)) (or called (> i 1)))) (and (tree/tag? part "args") (< i (- (len parts) 1)) (not (and called (= i 1))))))
+            (tree/fail part "this may run the program, and nothing holds what is before it meanwhile: give it a name first (let)")))))
     (for [i (range (if called 2 1) end)]
       (let [part (get parts i)]
+        (when (and (not (built? s)) (and (tree/tag? part "args") (!= (hold-word (.type x)) ""))) (tree/fail part "only a function that has a name is called here, or a native one"))
         (set! x
           (cond
             (and (tree/tag? part "at") (types/same? (.type x) (Type::Words)))
@@ -473,7 +535,8 @@
     (for [i (range 0 (len given))]
       (let [g (get given i)]
         (if (tree/tag? g "spread")
-            (do (format! (mut lets) "a-{} {} " i (spread-words! (mut s) g))
+            (do (when (and (= (tree/count-of g) 2) (runs? (.m s) (tree/child g 1))) (tree/fail g "how many are spread is found without running the program: give it a name first (let)"))
+                (format! (mut lets) "a-{} {} " i (spread-words! (mut s) g))
                 (if (= (tree/count-of g) 1) (format! (mut puts) " (program/give-all! a-{})" i)
                     (let [how (tree/child g 1) n (wanted! (mut s) (tree/child how 0) (Type::Int))]
                       (cond (tree/tag? how "past") (format! (mut puts) " (program/give-past! a-{} {})" i n)
@@ -490,24 +553,29 @@
 
 ;;; ---- running the program --------------------------------------------------------------------------
 ;;; What runs functions of the program may let the collector run, so whatever a function of the
-;;; runtime has a name for is held while it does (engine/heap.coil `hold-…`), but where what is run
-;;; gives all that the function gives (`tails`). What has no name yet is not held: so nothing else is
+;;; runtime has a name for is held while it does (engine/heap.coil `hold-…`), and the name says after it where that is by then; but
+;;; not where what is run gives all that the function gives (`tails`). What has no name yet is not held: so nothing else is
 ;;; made before, in the same expression (`in-order`).
 (defn kept-held [(s Scope) (n Node) (code String)] (-> String) (held s n code false))
 (defn held [(s Scope) (n Node) (code String) (nothing bool)] (-> String)
-  (let [a (expansion-allocator) (mut out) (StringBuilder::new a) (mut seen) (list [String]) (mut tail) false (mut any) false]
+  (let [a (expansion-allocator) (mut out) (StringBuilder::new a) (mut back) (StringBuilder::new a) (mut seen) (list [String]) (mut tail) false]
     (for [t (.tails s)] (when (= t (.id n)) (set! tail true)))
     (push-str! (mut out) "(let [hold- (heap/holds)]")
     (for [x (.names s)]
       (let [(mut known) false word (hold-word (.held x))]
         (for [c seen] (when (= c (.code x)) (set! known true)))
         (when (and (not known) (!= word ""))
+          (let [again (held-word (.held x))] (when (!= again "") (format! (mut back) " (set! {} (heap/{} (+ hold- {})))" (.code x) again (len seen))))
           (push! (mut seen) (.code x))
-          (set! any true)
           (format! (mut out) " (heap/{} {})" word (.code x)))))
-    (cond (or tail (not any)) code
-          nothing (do (format! (mut out) " {} (heap/unhold! hold-))" code) (finish! (mut out)))
-          :else (do (format! (mut out) " (let [given- {}] (heap/unhold! hold-) given-))" code) (finish! (mut out))))))
+    (cond (or tail (= (len seen) 0)) code
+          nothing (do (format! (mut out) " {}{} (heap/unhold! hold-))" code (finish! (mut back))) (finish! (mut out)))
+          :else (do (format! (mut out) " (let [given- {}]{} (heap/unhold! hold-) given-))" code (finish! (mut back))) (finish! (mut out))))))
+;;; What gives it back; nothing does for what stays where it is.
+(defn held-word [(t Type)] (-> String)
+  (cond (types/reference? t) "held-object"
+        (word? t) "held-value"
+        :else (match t (Type::Bytes [] "held-bytes") (Type::Many [_] "held-buffer") (_ ""))))
 (defn hold-word [(t Type)] (-> String)
   (cond (types/reference? t) "hold-object!"
         (word? t) "hold-value!"
@@ -950,6 +1018,7 @@
           (for [i (range 1 (- (len parts) 1))]
             (let [part (get parts i) p (if (tree/tag? part "at") (element! (mut s) x part) (place! (mut s) x target part))]
               (set! x (made (loaded s (.code p)) (.type p)))))
+          (when (and (not (built? s)) (any-runs? (.m s) target)) (tree/fail target "this may run the program, and nothing holds what is before it meanwhile: give it a name first (let)"))
           (when (and (not (built? s)) (runs? (.m s) value)) (tree/fail value "this may run the program, which may change where it is to be put: give it a name first (let)"))
           ; Done at once, what it is put into has a name, as it is said to be written to after (heap `wrote!`).
           (let [into (format a "into-{}" (.id n)) owner x]

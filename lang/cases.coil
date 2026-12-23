@@ -310,8 +310,8 @@
         (raises? c) (push-str! (mut out) " (do (build/leave! b missed) (build/word-of b heap/ABSENT))")
         (not refused)
           (let [gives (if (or (run/never? (.type x)) (types/same? (.type x) (Type::Nothing))) (format a "(do {} (build/word-of b heap/ABSENT))" (.code x)) (if (reads? c x) (format a "(build/read-as-was! b {} missed)" (.code x)) (.code x)))]
-            ; What it makes is held till it is done (engine/heap.coil).
-            (let [whole (if allocates (format a "(let [mark- (build/mark! b)] (build/release! b {} mark-))" gives) gives)]
+            ; Where it makes something, the collector may run once it is done (engine/build.coil `release!`).
+            (let [whole (if allocates (format a "(build/release! b {})" gives) gives)]
               ; Where some of it is left to the runtime, and that is come to often here, the runtime does it all.
               (if partial
                   (do (format! (mut out) " (if (.plain b) {}" (body-call! (mut to) m o k)) (format! (mut out) " {})" whole))
@@ -362,7 +362,7 @@
                 (let [gives (if (types/same? (.type x) (Type::Nothing)) (format a "(do {} (build/word-of b heap/ABSENT))" (.code x))
                                  ; A number stays known as one.
                                  (if (types/same? (.type x) (Type::Float)) (.code x) (run/fit s (.body f) x (Type::Any))))]
-                  (format! (mut text) "] {}))\n" (if allocates (format a "(let [mark- (build/mark! b)] (build/release! b {} mark-))" gives) gives))
+                  (format! (mut text) "] {}))\n" (if allocates (format a "(build/release! b {})" gives) gives))
                   (push-str! (mut (.text to)) (finish! (mut text)))
                   (format! (mut which) "\n    (= code (program/native (fnptr-of native-{}))) (if (and (< (len w) {}) (= (.kind fill) build/NONE)) (do (build/leave! b missed) (build/word-of b heap/ABSENT)) (build-native-{} b w fill missed))" k (len (.params f)) k))))))
         (set! k (+ k 1))))
@@ -405,7 +405,7 @@
                (cond (.rest p) (format a "(heap/Words :at g-{} :count count-{})" (.name p) (.name p))
                      (types/reference? (.type p)) (format a "({} g-{})" (as-object (.type p)) (.name p))
                      :else (format a "g-{}" (.name p)))))
-    (format! (mut (.text to)) "site (site/none)] (frames/from! record) (let [r- (block :whole {} (unreachable))] (collect/maybe! r-) (frames/back!) r-)))\n" (done-case (mut s) o k ""))))
+    (format! (mut (.text to)) "site (site/none)] (frames/from! record) (let [r- (collect/maybe! (block :whole {} (unreachable)))] (frames/back!) r-)))\n" (done-case (mut s) o k ""))))
 
 ;;; ---- by number, for whoever does not know the language --------------------------------------------
 ;;; An operation in compiled code: its cases in turn, up to the last that the site has seen done
@@ -515,7 +515,7 @@
 ;;; What the engine has of the language (engine/language.coil).
 (const LANGUAGE "(defn operate :cc (cc/NativeCc::C) [(record u64) (operation i64) (site (ptr i64)) (x (ptr i64)) (count i64)] (-> i64)
   (frames/from! record)
-  (let [r (do-operation operation site (slice::new x count))] (collect/maybe! r) (frames/back!) r))
+  (let [r (collect/maybe! (do-operation operation site (slice::new x count)))] (frames/back!) r))
 (defn counts-of :cc (cc/NativeCc::C) [(i i64)] (-> i64) (counts i))
 (defn whole-of :cc (cc/NativeCc::C) [(operation i64) (k i64)] (-> bool) (whole? operation k))
 (defn rest-of :cc (cc/NativeCc::C) [(operation i64)] (-> bool) (rest? operation))
@@ -526,9 +526,7 @@
 (defn called-of :cc (cc/NativeCc::C) [(i i64)] (-> (ptr i8)) (called i))
 (defn release :cc (cc/NativeCc::C) [(record u64) (given i64)] (-> i64)
   (frames/from! record)
-  (collect/maybe! given)
-  (frames/back!)
-  given)
+  (let [r (collect/maybe! given)] (frames/back!) r))
 ;;; What the cases of the operation better code has at the site give, all of them, wherever they give anything: a number
 ;;; (build/FLOAT), a truth, or else any value.
 (const NOTHING -1)

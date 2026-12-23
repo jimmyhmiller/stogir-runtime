@@ -106,13 +106,23 @@
 (defn found [(e (ptr i64)) (i i64)] (-> i64)
   (when (or (< i 0) (>= i FOUND)) (panic "an entry of a site has no word {}" i))
   (if (none? e) 0 (load (p/index e (+ 4 i)))))
-;;; Each word of each entry that holds an object, as `f` takes it.
-(defn each-held [(site (ptr i64)) (f (fnptr (cc/NativeCc::C) [i64 i64] void))] (-> void)
+;;; Where each word of each entry is that holds an object, as `f` takes it.
+(defn each-held [(site (ptr i64)) (f (fnptr (cc/NativeCc::C) [i64 (ptr i64)] void))] (-> void)
   (for [j (range 0 (entries site))]
     (let [e (entry site j) what (load (p/index e 3))]
       (for [w (range 0 (+ 1 FOUND))]
-        (let [kind (& (>> what (* 2 w)) 3) word (load (p/index e (if (= w 0) 1 (+ 3 w))))]
-          (when (!= kind PLAIN) (f kind word)))))))
+        (let [kind (& (>> what (* 2 w)) 3)]
+          (when (!= kind PLAIN) (f kind (p/index e (if (= w 0) 1 (+ 3 w))))))))))
+;;; Whether one remembers something that is to move.
+(defn young? [] (-> bool)
+  (let [(mut is) false]
+    (for [s (changed)]
+      (for [j (range 0 (entries s))]
+        (let [e (entry s j) what (load (p/index e 3))]
+          (for [w (range 0 (+ 1 FOUND))]
+            (let [kind (& (>> what (* 2 w)) 3) word (load (p/index e (if (= w 0) 1 (+ 3 w))))]
+              (when (and (!= kind PLAIN) (heap/young? (if (heap/object? word) (p/cast i64 (heap/object word)) word))) (set! is true)))))))
+    is))
 
 ;;; ---- kept answers -----------------------------------------------------------------------------------
 ;;; What a pure function gave last at a place in compiled code: words, those it was given and then what
@@ -132,14 +142,14 @@
     (when (not (.started k)) (set! (.all k) (ArrayList::new [(ptr i64)] (malloc-allocator))) (set! (.started k) true))
     (push! (field k all) at)
     words))
-(defn each-kept [(f (fnptr (cc/NativeCc::C) [i64 i64] void))] (-> void)
+(defn each-kept [(f (fnptr (cc/NativeCc::C) [i64 (ptr i64)] void))] (-> void)
   (let [k (field the-kept cell)]
     (when (.started k)
       (for [at (.all k)]
         (let [given (load at) what (load (p/index at 1)) words (p/index at BEFORE)]
           (when (!= (load (p/index words (load (p/index at 2)))) EMPTY)
             (for [i (range 0 (+ given 1))]
-              (let [kind (& (>> what (* 2 i)) 3)] (when (!= kind PLAIN) (f kind (load (p/index words i))))))))))))
+              (let [kind (& (>> what (* 2 i)) 3)] (when (!= kind PLAIN) (f kind (p/index words i)))))))))))
 
 (defn same-words? [(e (ptr i64)) (words (slice i64))] (-> bool)
   (let [(mut same) true] (for [i (range 0 FOUND)] (when (!= (load (p/index e (+ 4 i))) (get words i)) (set! same false))) same))

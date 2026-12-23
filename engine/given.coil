@@ -67,8 +67,8 @@
   (let [n (.length t) step (+ 1 (/ n 32)) (mut h) (^ 2166136261 n) (mut i) (- n 1)]
     (while (>= i 0) (set! h (& (* (^ h (cast i64 (load (p/index (.at t) i)))) 16777619) 0xffffffff)) (set! i (- i step)))
     (^ h (>> h 15))))
-;;; The word a value is, which is another for each object as long as both are there.
-(defn value_word [(v i64)] (-> i64) (if (heap/object? v) (p/cast i64 (heap/object v)) v))
+;;; The word a value is; and of an object, a number that no other has.
+(defn value_word [(v i64)] (-> i64) (if (heap/object? v) (heap/identity (heap/object v)) v))
 
 ;;; ---- the program that runs -------------------------------------------------------------------------------------
 ;;; Fibers (engine/fiber.coil): a new one, or one that only catches what goes wrong in it; what it gives
@@ -88,7 +88,7 @@
 (defn compile [(t Bytes) (path Bytes)] (-> i64) (meaning/compile t path))
 (defn compile_error [] (-> Bytes) (meaning/refused))
 (defn collect_now [] (-> void) (heap/due!))
-(defn bytes_used [] (-> i64) (.used (heap/heap)))
+(defn bytes_used [] (-> i64) (heap/used))
 (extern exit :cc (cc/NativeCc::C) [i32] (-> void))
 (defn end_program [(status i64)] (-> void) (exit (cast i32 status)))
 (extern time :cc (cc/NativeCc::C) [(ptr i8)] (-> i64))

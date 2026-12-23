@@ -104,10 +104,11 @@
                 (push! (mut out) (Frame :function (get chain (* 2 i)) :instruction (get chain (+ 1 (* 2 i))) :base (.base (.frame w))))))
             (push! (mut out) (Frame :function (.function k) :instruction (get (.sites k) n) :base (.base (.frame w))))))))
     out))
-;;; The words in the frames of compiled code that are values, from the innermost out, as the
-;;; maps of the calls they are in say.
-(defn values [] (-> (ArrayList i64))
-  (let [f (frames) (mut out) (ArrayList::new [i64] (malloc-allocator)) r (compiled-record)]
+;;; Where the frames of compiled code have values and objects, from the innermost out, as the
+;;; maps of the calls they are in say, and which of the two each is.
+(defstruct Root [(at (ptr i64)) (kind u32)])
+(defn roots [] (-> (ArrayList Root))
+  (let [f (frames) (mut out) (ArrayList::new [Root] (malloc-allocator)) r (compiled-record)]
     (when (!= r (: 0 u64))
       (let [(mut w) (stack/walk (field f codes) (field f stack) r)]
         (while (stack/next! (mut w))
@@ -115,8 +116,8 @@
             (for [i (range (cast i64 (.root s)) (+ (cast i64 (.root s)) (cast i64 (.roots s))))]
               (let [x (get roots i)]
                 (when (.register x) (panic "a value is in a register at a call of the runtime, where none is looked for"))
-                (when (!= (.kind x) VALUE) (panic "a frame has a word of kind {}, and only values are tracked" (.kind x)))
-                (push! (mut out) (cast i64 (load (code/word-at (.base (.frame w)) (cast i64 (.offset x))))))))))))
+                (push! (mut out) (Root :at (p/cast (ptr i64) (code/word-at (.base (.frame w)) (cast i64 (.offset x)))) :kind (.kind x)))))))))
     out))
-;;; The kind of the values compiled code tracks (engine/compile.coil).
+;;; The kinds of what compiled code tracks (engine/build.coil): values, and the addresses of objects.
 (const VALUE (: 1 u32))
+(const REFERENCE (: 2 u32))

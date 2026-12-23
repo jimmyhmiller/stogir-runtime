@@ -19,8 +19,10 @@
     (heap/start! kinds)))
 (defn list [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
 (defn number [(x f64)] (-> i64) (heap/bits x))
+;;; Written into code as constants, so made where they stay. Nothing collects here.
 (defn string [(s String)] (-> i64)
-  (let [o (heap/make! ops/kind-String)] (store! (heap/word [heap/Bytes] o 0) (text/of s)) (heap/value o)))
+  (heap/lasting!)
+  (let [o (heap/make! ops/kind-String)] (store! (heap/word [heap/Bytes] o 0) (text/of s)) (heap/lasted!) (heap/value o)))
 
 ;;; ---- going through the instructions ----------------------------------------------------------------
 ;;; What the function gives, or ABSENT where an operation of it is an error.
@@ -55,7 +57,10 @@
 
 ;;; Done all three ways, with these words given; false where it is an error, and so not done compiled.
 (defn three-ways! [(c (ptr compile/Compiler)) (f ir/Function) (given (slice i64))] (-> bool)
+  (heap/lasting!)
+  ; What sites remember of it is written into code.
   (let [expected (interpret f given)]
+    (heap/lasted!)
     (if (= expected heap/ABSENT)
         false
         (let [first (compile/compile! c f compile/FIRST) (mut words) (list)]
@@ -102,12 +107,14 @@
 
 ;;; A closure of the function: as Lox has one, of a Function that has the code, and no cells.
 (defn closure [(f ir/Function) (arity i64)] (-> i64)
+  (heap/lasting!)
   (let [function (heap/make! ops/kind-Function) c (heap/make! ops/kind-Closure)]
     (store! (heap/word [(ptr heap/Object)] function 0) (heap/no-object))
     (store! (heap/word [i64] function 1) arity)
     (store! (heap/word [i64] function 2) (program/code! f))
     (store! (heap/word [(ptr heap/Object)] c 0) function)
     (store! (heap/word [heap/Buffer] c 1) (heap/buffer! 0 0))
+    (heap/lasted!)
     (heap/value c)))
 ;;; fib(n) by calling itself through Call, as Lox does: given the closure entered, itself, and n.
 (defn fib [(me (ptr i64))] (-> ir/Function)

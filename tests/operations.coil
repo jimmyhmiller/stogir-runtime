@@ -49,7 +49,10 @@
 ;;; two classes, globals, one without a value yet, and functions, one without a name (whose code,
 ;;; 0, nothing here enters), as the language makes them.
 (defstruct Once [(names (ArrayList i64)) (classes (ArrayList i64)) (globals (ArrayList i64)) (functions (ArrayList i64))])
-(defn once [] (-> Once)
+;;; What is fixed is written into code, so it is made where it stays (`lasting!`). Nothing collects here, so all else
+;;; stays too, though compiled code makes it in the young space as it would in a program.
+(defn once [] (-> Once) (heap/lasting!) (let [w (once-made)] (heap/lasted!) w))
+(defn once-made [] (-> Once)
   (let [(mut names) (list) (mut classes) (list)]
     (push! (mut names) (name "x" 1))
     (push! (mut names) (name "y" 2))
@@ -221,7 +224,10 @@
         (for [f each]
           (let [s (site/site!) p (Pass :operation operation :fixed (slice f) :w w :site s)
                 (mut x) (list) (mut y) (list)]
+            ; What a site remembers is written into code too.
+            (heap/lasting!)
             (let [one (world w)] (record! p s (slice one) (mut x) 0))
+            (heap/lasted!)
             (set! keyed (+ keyed (site/entries s)))
             (let [made (operation! (mut c) operation (slice f) s level) a (world w) b (world w)]
               (compare! p made (slice a) (slice b) (mut x) (mut y) 0 (mut count)))))))

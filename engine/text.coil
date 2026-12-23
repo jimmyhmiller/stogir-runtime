@@ -18,6 +18,7 @@
     (memcpy at (.at a) (.length a))
     (memcpy (p/index at (.length a)) (.at b) (.length b))
     (made at (+ (.length a) (.length b)))))
+(defn copy [(a Bytes)] (-> Bytes) (let [at (room (.length a))] (memcpy at (.at a) (.length a)) (made at (.length a))))
 (defn same? [(a Bytes) (b Bytes)] (-> bool)
   (and (= (.length a) (.length b)) (= (memcmp (.at a) (.at b) (.length a)) (: 0 i32))))
 ;;; Byte `i`, and which of two comes first: less than 0, 0 or more, as of numbers.

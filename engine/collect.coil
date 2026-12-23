@@ -1,5 +1,5 @@
-;;; The collector: what the program can reach is marked, from what it has in its hands, and the
-;;; rest is let go (engine/heap.coil). It collects only as a call of the runtime returns, from
+;;; The collector: what the program can reach is kept, from what it has in its hands, and the
+;;; rest is let go. What is young is moved, and each place that has it is given where it is now (engine/heap.coil). It collects only as a call of the runtime returns, from
 ;;; compiled code or from bytecode, so that what that call made and has not given is let go, and
 ;;; what it gives is kept.
 ;;;
@@ -29,21 +29,26 @@
 (import "stogir-runtime.engine.program" :as program)
 (import "stogir-runtime.engine.fiber" :as fiber)
 
-(defn maybe! [(given i64)] (-> void) (when (heap/time?) (collect! given)))
+(defn maybe! [(given i64)] (-> i64) (if (heap/time?) (collect! given) given))
 
-(defn collect! [(given i64)] (-> void)
-  (let [major (heap/begin!) h (heap/heap)]
-    ; Where it is looked for what a minor one misses, one is made just before each major one.
-    (when (and major (.checking h)) (heap/begin-as! false) (all! given false) (fiber/unmark!) (heap/begin-as! true))
-    (all! given major)
+;;; What `given` is after it.
+(defn collect! [(given i64)] (-> i64)
+  (let [major (heap/major?) (mut g) given at (p/cast (ptr i64) (mut g))]
+    (heap/begin-minor!)
+    (all! at false)
+    (when major (fiber/unmark!) (heap/begin-major!) (all! at true))
     (site/seen-all!)
     (symbols/seen-all!)
     (program/seen-all!)
     (when (.started (fiber/fibers)) (fiber/look-back!) (fiber/sweep! major))
-    (heap/finish!)))
+    (heap/finish!)
+    (load at)))
+;;; For the engine, where nothing young may be had (engine/program.coil `settle!`).
+(defn now! :cc (cc/NativeCc::C) [] (-> void) (collect! heap/ABSENT) (do))
+(defn start! [] (-> void) (let [h (heap/heap)] (set! (.collects h) (fnptr-of now!)) (set! (.can-collect h) true)))
 ;;; All that is had is reached; `major`: whether nothing was before.
-(defn all! [(given i64) (major bool)] (-> void)
-  (heap/mark-value! given)
+(defn all! [(given (ptr i64)) (major bool)] (-> void)
+  (heap/visit-value! given)
   (when (.started (fiber/fibers)) (fiber/put-away!) (senders!))
   (when (not (.started (fiber/fibers))) (hands!))
   (let [all (program/functions)]
@@ -52,7 +57,7 @@
   (site/each-kept (fnptr-of held!))
   (table! (symbols/table) major)
   (table! (symbols/globals) major)
-  (for [o (.held (load (heap/heap)))] (heap/mark-object! o))
+  (let [h (heap/heap)] (for [i (range (if major 0 (.old-held h)) (len (.held h)))] (heap/visit-value! (get (.held h) i))))
   (when (and (not major) (.started (fiber/fibers))) (for [f (.all (fiber/fibers))] (when (.ran f) (waits! f))))
   (heap/trace!)
   ; What a fiber has may be all that has another.
@@ -66,17 +71,21 @@
 ;;; What a fiber has that waits is where it gave, in it or an attempt in it; one that sent is a sender above.
 (defn waits! [(f (ptr fiber/Fiber))] (-> void)
   (when (and (not (.marked f)) (= (.state f) fiber/WAITING)) (up-to! (.inner f) f))
-  (when (not (.marked f)) (heap/mark-value! (.value f)))
+  (when (not (.marked f)) (heap/visit-value! (field f value)))
   (set! (.marked f) true))
 ;;; What the fiber whose the engine's state is now has in its hands.
 (defn hands! [] (-> void)
-  (let [(mut vs) (frames/values)] (for [v vs] (heap/mark-value! v)) (free! (mut vs)))
+  (let [(mut vs) (frames/roots)]
+    (for [v vs]
+      (cond (= (.kind v) frames/VALUE) (heap/visit-value! (.at v))
+            (= (.kind v) frames/REFERENCE) (heap/visit-object! (.at v))
+            :else (panic "a frame has a word of kind {}, which the collector does not know" (.kind v))))
+    (free! (mut vs)))
   (for [a (frames/activations)]
     (when (not (.compiled a))
-      (for [k (range 0 (.count a))] (heap/mark-value! (load (p/index (.words a) k))))))
-  (for [v (program/given-now)] (heap/mark-value! v))
-  (heap/mark-holds!)
-  (for [o (heap/made-held)] (heap/mark-object! (p/cast (ptr heap/Object) o))))
+      (for [k (range 0 (.count a))] (heap/visit-value! (p/index (.words a) k)))))
+  (let [given (program/given-now)] (for [i (range 0 (len given))] (heap/visit-value! (p/index (data given) i))))
+  (heap/visit-holds!))
 ;;; The fiber that runs, and those that sent to it, on to what ran before any.
 (defn senders! [] (-> void)
   (let [(mut f) (.now (fiber/fibers))]
@@ -87,24 +96,27 @@
     (one! to)))
 (defn one! [(f (ptr fiber/Fiber))] (-> void)
   (set! (.marked f) true)
-  (heap/mark-value! (.value f))
+  (heap/visit-value! (field f value))
   (when (.placed f) (fiber/look! f) (hands!)))
 
+;;; What a function has written in it never moves (engine/program.coil `code!`), nor does a name.
 (defn function! [(f ir/Function)] (-> void)
-  (heap/mark-value! (.named f))
+  (stays! (.named f))
   (let [l (.language (.compiler (load (program/program)))) fixed (.fixed l) whole (.whole l)]
     (for [i (.code f)]
-      (cond (= (.op i) ir/CONSTANT) (heap/mark-value! (.word i))
+      (cond (= (.op i) ir/CONSTANT) (stays! (.word i))
             (= (.op i) ir/OPERATE)
               (for [j (range 0 (len (.args i)))]
-                (when (and (fixed (.a i) j) (not (whole (.a i) j))) (heap/mark-value! (get (.args i) j))))
+                (when (and (fixed (.a i) j) (not (whole (.a i) j))) (stays! (get (.args i) j))))
             :else (do)))))
-(defn held! :cc (cc/NativeCc::C) [(kind i64) (word i64)] (-> void)
-  (cond (= kind site/REFERENCE) (heap/mark-object! (p/cast (ptr heap/Object) word))
-        (= kind site/VALUE) (heap/mark-value! word)
+(defn stays! [(v i64)] (-> void) (when (heap/object? v) (heap/reached! (heap/object (heap/stays! v))) (do)))
+(defn held! :cc (cc/NativeCc::C) [(kind i64) (slot (ptr i64))] (-> void)
+  (cond (= kind site/REFERENCE) (heap/visit-object! slot)
+        (= kind site/VALUE) (heap/visit-value! slot)
         :else (panic "a site remembers a word of no kind the collector knows: {}" kind)))
 (defn table! [(t (ptr symbols/Table)) (major bool)] (-> void)
   (if major
       (for [i (range 0 (len (.texts t)))] (let [s (get (.texts t) i)] (when (>= (.length s) 0) (named! s (get (.values t) i)))))
       (for [x (.added t)] (named! (.text x) (.value x)))))
-(defn named! [(text heap/Bytes) (value i64)] (-> void) (heap/mark-block! (p/cast i64 (.at text))) (heap/mark-value! value))
+(defn named! [(text heap/Bytes) (value i64)] (-> void)
+  (let [(mut at) (heap/stays! (p/cast i64 (.at text)))] (heap/visit-block! (p/cast (ptr i64) (mut at))) (stays! value)))

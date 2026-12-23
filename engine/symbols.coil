@@ -53,4 +53,11 @@
     (let [at (place t s)]
       (if (>= (.length (get (.texts t) at)) 0)
           (get (.values t) at)
-          (let [v (make s)] (put! t s v) (push! (field t added) (Added :text s :value v)) v)))))
+          (do
+            ; A name stays where it is made, as code has it written in it; and so does its text.
+            (heap/lasting!)
+            (let [text (if (heap/young? (p/cast i64 (.at s))) (text/copy s) s) v (make text)]
+              (heap/lasted!)
+              (put! t text v)
+              (push! (field t added) (Added :text text :value v))
+              v))))))

@@ -27,6 +27,6 @@
     (match (fs/read-text (malloc-allocator) path)
       (Ok [text] (let [status (lox/run-program path text way)]
                    (when report
-                     (let [h (heap/heap)] (eprintln "{} collections, {} of them major, {} bytes in use, {} in pages" (.minors h) (.majors h) (.used h) (heap/chunked))))
+                     (let [h (heap/heap)] (eprintln "{} collections, {} of them major, {} bytes in use, {} in pages" (.minors h) (.majors h) (heap/used) (heap/chunked))))
                    status))
       (Err [_] (do (println "Could not open file \"{}\"." path) 74)))))

@@ -81,7 +81,7 @@
       (let [f (model/Function :name (format a "make-{}" (.name k)) :runs false :pure false :settled false :native false :given false :params (list [model/Param]) :gives (.type k) :body (.body k) :at (.body k))]
         (when (run/runs? m (.body k)) (tree/fail (.body k) "what is kept is made without running the program"))
         (push-str! (mut out) (run/function-text m f))
-        (format! (mut out) "(def the-kept-{} (var-static i64 0))\n(defn kept-{} [] (-> (ptr heap/Object))\n  (let [at (field the-kept-{} cell)]\n    (when (= (load at) 0) (let [o (fn-make-{})] (store! at (p/cast i64 o)) (heap/keep! o)))\n    (p/cast (ptr heap/Object) (load at))))\n"
+        (format! (mut out) "(def the-kept-{} (var-static i64 0))\n(defn kept-{} [] (-> (ptr heap/Object))\n  (let [at (field the-kept-{} cell)]\n    (when (= (load at) 0) (heap/lasting!) (let [o (fn-make-{})] (heap/lasted!) (store! at (heap/value o)) (heap/keep! at)))\n    (heap/object (load at))))\n"
                  (.name k) (.name k) (.name k) (.name k))))))
 
 ;;; Where the grammar recovers from an error, if it does, and what an error is at (`recover`, `tokens`).
@@ -180,7 +180,7 @@
     (format! (mut out) "(const NATIVES {})\n(defn native-text [(k i64)] (-> String) (cond{} :else (panic \"there is no such native function\")))\n" k (finish! (mut texts)))
     ; Each is one value, made the first time it is wanted.
     (format! (mut out) "(defn native-made [(k i64)] (-> i64) (cond{} :else (panic \"there is no such native function\")))\n" (finish! (mut words)))
-    (format! (mut out) "(defstruct Native-values [(all (ptr i64))])\n(def native-values (var-static Native-values (zeroed Native-values)))\n(defn native-word [(k i64)] (-> i64)\n  (let [n (field native-values cell)]\n    (when (= (p/cast i64 (.all n)) 0)\n      (set! (.all n) (p/cast (ptr i64) (heap/memory! (* 8 (+ NATIVES 1)))))\n      (for [j (range 0 NATIVES)] (store! (p/index (.all n) j) 0)))\n    (let [at (p/index (.all n) k)]\n      (when (= (load at) 0) (let [v (native-made k)] (store! at v) (heap/keep! (heap/object v))))\n      (load at))))\n")))
+    (format! (mut out) "(defstruct Native-values [(all (ptr i64))])\n(def native-values (var-static Native-values (zeroed Native-values)))\n(defn native-word [(k i64)] (-> i64)\n  (let [n (field native-values cell)]\n    (when (= (p/cast i64 (.all n)) 0)\n      (set! (.all n) (p/cast (ptr i64) (heap/memory! (* 8 (+ NATIVES 1)))))\n      (for [j (range 0 NATIVES)] (store! (p/index (.all n) j) 0)))\n    (let [at (p/index (.all n) k)]\n      (when (= (load at) 0) (heap/lasting!) (let [v (native-made k)] (heap/lasted!) (store! at v) (heap/keep! at)))\n      (load at))))\n")))
 
 ;;; A program of the language, from its text to what it does: parsed by the grammar, made into
 ;;; functions by the meanings, and run.
@@ -213,7 +213,8 @@
     (push-str! (mut out) (bytecode-text m files))
     (push-str! (mut out) "(defn meaning-pass [(source (ptr meaning/Source)) (kind String) (captured (ArrayList bool)) (first bool)] (-> (ptr meaning/Compiling))\n  (let [c (meaning/compiling (meaning-operations) (meaning-format) captured first (.path source))]\n    (meaning/begin! c \"script\" 0 kind \"\" \"\" [\"\"])\n    (mean c (meaning/root source))\n    c))\n")
     ; The code of a text, or 0 and what is wrong in it.
-    (format! (mut out) "(defn code-of-text [(path String) (text String) (kind String) (said (mut (ArrayList meaning/Said)))] (-> i64)\n  (let [source (meaning/parse GRAMMAR (meaning-through) (meaning-once) {} path text)]\n    (if (meaning/broken? source)\n        (do (for [e (meaning/syntax-said source)] (push! (mut said) e)) 0)\n        (let [one (meaning-pass source kind (meaning/no-captured) true) two (meaning-pass source kind (meaning/captured-of one) false)]\n          (if (meaning/refused? two)\n              (do (for [e (meaning/refused-said source two)] (push! (mut said) e)) 0)\n              (meaning/script! two))))))\n" (recovery-text files item))
+    (format! (mut out) "(defn code-of-text [(path String) (text String) (kind String) (said (mut (ArrayList meaning/Said)))] (-> i64)\n  (heap/lasting!)
+  (let [source (meaning/parse GRAMMAR (meaning-through) (meaning-once) {} path text)]\n    (let [code- (if (meaning/broken? source)\n        (do (for [e (meaning/syntax-said source)] (push! (mut said) e)) 0)\n        (let [one (meaning-pass source kind (meaning/no-captured) true) two (meaning-pass source kind (meaning/captured-of one) false)]\n          (if (meaning/refused? two)\n              (do (for [e (meaning/refused-said source two)] (push! (mut said) e)) 0)\n              (meaning/script! two))))] (heap/lasted!) code-)))\n" (recovery-text files item))
     ; The same for a program that runs: the function it is, or none.
     (push-str! (mut out) "(defn compile-later :cc (cc/NativeCc::C) [(t heap/Bytes) (path heap/Bytes)] (-> i64)\n  (let [(mut said) (ArrayList::new [meaning/Said] (malloc-allocator)) name (text/as-string path) code (code-of-text name (text/as-string t) \"chunk\" (mut said))]\n    (if (= code 0) (do (meaning/refused! (said-text name (get said 0))) heap/ABSENT) (make-function code 0 0 (meaning-name \"chunk\")))))\n")
     (push-str! (mut out) "(defn run-script :cc (cc/NativeCc::C) [(code i64)] (-> i64) (meaning/run! code meaning-nil))\n")
@@ -227,7 +228,7 @@
         (push-str! (mut out) "(defn fibers-now :cc (cc/NativeCc::C) [(v i64)] (-> i64) (fn-fibers v))\n")
         (push-str! (mut starts) "  (fiber/start! (fnptr-of fibers-now) (fnptr-of run-script))\n"))
       (format! (mut starts) "  (meaning/later! (fnptr-of compile-later))\n  (let [(mut said) (ArrayList::new [meaning/Said] (malloc-allocator)) code (code-of-text path text \"script\" (mut said))]\n    (when (= code 0) (say! path said))\n    ({} code)\n    0))\n" (if (>= (model/function-named m "fibers") 0) "fiber/run-script!" "run-script"))
-    (format! (mut out) "(defn run-program [(path String) (text String) (way i64)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds))\n  (program/start! (language))\n  (when (bytecode-said?) (program/bytecode! (load (meaning-format)) way))\n{}  (fail/failing! (fnptr-of trace) RUNTIME-STATUS)\n{}" (limit-text files) (finish! (mut starts))))
+    (format! (mut out) "(defn run-program [(path String) (text String) (way i64)] (-> i64)\n  (let [kinds (p/cast (ptr heap/Kind) (heap/memory! (* KINDS (sizeof heap/Kind))))] (describe-kinds! kinds) (heap/start! kinds) (collect/start!))\n  (program/start! (language))\n  (when (bytecode-said?) (program/bytecode! (load (meaning-format)) way))\n{}  (fail/failing! (fnptr-of trace) RUNTIME-STATUS)\n{}" (limit-text files) (finish! (mut starts))))
     (finish! (mut out))))
 (defn escaped [(text String)] (-> String)
   (let [(mut out) (StringBuilder::new (expansion-allocator))]

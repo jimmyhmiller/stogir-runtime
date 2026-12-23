@@ -79,6 +79,20 @@
 (const PAIR 5)            ; a buffer or bytes: where its two words are
 
 
+;;; What the collector finds in a frame, and changes: values, and addresses of objects. Whatever is made of one of
+;;; those besides is DERIVED, and is not to be used past a call where the collector may run (cir-maps `check!`).
+(const TRACKED-VALUE (: 1 u32))
+(const TRACKED-REFERENCE (: 2 u32))
+(const DERIVED (: 0xffffffff u32))
+(defn track! [(b (ptr Builder)) (v u32) (kind u32)] (-> u32)
+  (when (!= (p/cast i64 (.maps b)) 0) (cir-maps/track! (.maps b) v kind) (do))
+  v)
+;;; `a`, found by the collector if it is anything of its.
+(defn tracked! [(b (ptr Builder)) (a X)] (-> X)
+  (when (and (not (.fixed a)) (or (= (.kind a) VALUE) (= (.kind a) REFERENCE)))
+    (track! b (.v a) (if (= (.kind a) VALUE) TRACKED-VALUE TRACKED-REFERENCE)) (do))
+  a)
+
 (defn op [(b (ptr Builder)) (o i64) (a u32) (c u32)] (-> u32) (cir/op2! (.f b) o cop/T-I64 a c 0 0))
 (defn compare [(b (ptr Builder)) (how i64) (a u32) (c u32)] (-> X) (x TRUTH (cir/op2! (.f b) cop/OP-ICMP cop/T-I64 a c how 0)))
 (defn const! [(b (ptr Builder)) (n i64)] (-> u32) (cir/iconst! (.f b) n))
@@ -89,9 +103,9 @@
 (defn known [(b (ptr Builder)) (n i64)] (-> X) (fixed INT (const! b n) n))
 (defn truth [(b (ptr Builder)) (t bool)] (-> X) (fixed TRUTH (const! b (if t 1 0)) (if t 1 0)))
 (defn float [(b (ptr Builder)) (n f64)] (-> X) (x FLOAT (cir/const! (.f b) cop/T-F64 (cast u64 (heap/bits n)) 0)))
-(defn word-of [(b (ptr Builder)) (v i64)] (-> X) (fixed VALUE (const! b v) v))
+(defn word-of [(b (ptr Builder)) (v i64)] (-> X) (fixed VALUE (const! b (heap/stays! v)) v))
 (defn fixed-object? [(a X)] (-> bool) (and (.fixed a) (= (& (.word a) heap/OBJECT) heap/OBJECT)))
-(defn object-of [(b (ptr Builder)) (o (ptr heap/Object))] (-> X) (fixed REFERENCE (const! b (p/cast i64 o)) (p/cast i64 o)))
+(defn object-of [(b (ptr Builder)) (o (ptr heap/Object))] (-> X) (fixed REFERENCE (const! b (heap/stays! (p/cast i64 o))) (p/cast i64 o)))
 
 (defn no-object [(b (ptr Builder))] (-> X) (fixed REFERENCE (const! b 0) 0))
 
@@ -151,7 +165,8 @@
         (of-kind? a) (truth b true)
         :else (compare b cir/P-EQ (op b cop/OP-AND (.v a) (const! b heap/OBJECT)) (const! b heap/OBJECT))))
 (defn object [(b (ptr Builder)) (a X)] (-> X)
-  (if (= (.kind a) REFERENCE) a (x REFERENCE (op b cop/OP-SUB (bits-of b a) (const! b heap/OBJECT)))))
+  (if (= (.kind a) REFERENCE) a (tracked! b (x REFERENCE (address-in b a)))))
+(defn address-in [(b (ptr Builder)) (a X)] (-> u32) (op b cop/OP-SUB (bits-of b a) (const! b heap/OBJECT)))
 ;;; The word a value of any kind is.
 (defn bits-of [(b (ptr Builder)) (a X)] (-> u32) (.v (as-value b a (.yes b) (.no b))))
 (defn operand [(b (ptr Builder)) (a X) (kind i64)] (-> X)
@@ -164,18 +179,18 @@
         (= kind VALUE) (as-value b a (.yes b) (.no b))
         :else (panic "an operand is given as what it cannot be")))
 (defn as-kind [(b (ptr Builder)) (a X) (_ i64)] (-> X) (object b a))
-(defn value [(b (ptr Builder)) (a X)] (-> X) (x VALUE (op b cop/OP-OR (.v a) (const! b heap/OBJECT))))
+(defn value [(b (ptr Builder)) (a X)] (-> X) (tracked! b (x VALUE (op b cop/OP-OR (.v a) (const! b heap/OBJECT)))))
 (defn kind? [(b (ptr Builder)) (a X) (kind i64)] (-> X)
   (cond
-    (= (.kind a) REFERENCE) (compare b cir/P-EQ (cir/load-mem! (.f b) cop/T-I64 (.v a) 0 4 true) (const! b kind))
+    (= (.kind a) REFERENCE) (compare b cir/P-EQ (cir/load-mem! (.f b) cop/T-I64 (.v a) 0 2 false) (const! b kind))
     (or (= (.kind a) TRUTH) (= (.kind a) FLOAT)) (truth b false)
     (and (= (.kind a) VALUE) (.fixed a) (not (fixed-object? a))) (truth b false)
     (of-kind? a) (truth b (= (.of a) kind))
     :else
       (let [is-object (object? b a)
             ; Of what is no object, a kind that no object has is read instead.
-            at (cir/op3! (.f b) cop/OP-SELECT cop/T-I64 (.v is-object) (.v (object b a)) (const! b (heap/no-kind-at)) 0 0)
-            k (cir/load-mem! (.f b) cop/T-I64 at 0 4 true)]
+            at (cir/op3! (.f b) cop/OP-SELECT cop/T-I64 (.v is-object) (address-in b a) (const! b (heap/no-kind-at)) 0 0)
+            k (cir/load-mem! (.f b) cop/T-I64 at 0 2 false)]
         (compare b cir/P-EQ k (const! b kind)))))
 (defn there [(b (ptr Builder)) (a X)] (-> X) a)
 (defn present [(b (ptr Builder)) (a X)] (-> X) a)
@@ -198,9 +213,10 @@
     (x TRUTH (cir/op3! (.f b) cop/OP-SELECT cop/T-I64 numbers by-number (.v (compare b cir/P-EQ (bits-of b a) (bits-of b c))) 0 0))))
 
 ;;; ---- memory ------------------------------------------------------------------------------------------
-;;; A compile tells fifteen memories apart, and 0 is any: fields share fourteen of them, which is safe; and
-;;; the last is that of the guards, which only the runtime changes.
-(defn memory-of [(number i64)] (-> i64) (+ 1 (% number 14)))
+;;; A compile tells fifteen memories apart, and 0 is any: fields share thirteen of them, which is safe; one is that of
+;;; where objects are made; and the last is that of the guards, which only the runtime changes.
+(defn memory-of [(number i64)] (-> i64) (+ 1 (% number 13)))
+(const MAKING 14)
 (const GUARDS 15)
 ;;; Field `number` of all there are, whose first word is the `at`th of the object.
 (defn word [(b (ptr Builder)) (o X) (at i64) (number i64) (kind i64)] (-> X)
@@ -225,7 +241,7 @@
               (= k INT) (fixed INT (const! b w) w)
               :else (word-of b w)))
     :else
-      (x (.kind place) (load-word b (if (= (.kind place) FLOAT) cop/T-F64 cop/T-I64) (.v place) (.offset place) (.memory place)))))
+      (tracked! b (x (.kind place) (load-word b (if (= (.kind place) FLOAT) cop/T-F64 cop/T-I64) (.v place) (.offset place) (.memory place))))))
 ;;; What a new object is given as it is made: no collector has seen it, so nothing is said of that.
 (defn first-store [(b (ptr Builder)) (place X) (a X)] (-> void) (put! b place a))
 (defn store [(b (ptr Builder)) (place X) (a X)] (-> void)
@@ -247,7 +263,7 @@
 (defn length [(b (ptr Builder)) (pair X)] (-> X) (room b pair))
 ;;; What is in a buffer is a memory besides that of the field the buffer is in.
 (defn slot [(b (ptr Builder)) (pair X) (i X)] (-> X)
-  (let [at (load-word b cop/T-I64 (.v pair) (.offset pair) (.memory pair))]
+  (let [at (track! b (load-word b cop/T-I64 (.v pair) (.offset pair) (.memory pair)) DERIVED)]
     (X :kind VALUE :v (op b cop/OP-ADD at (op b cop/OP-SHL (.v i) (const! b 3))) :offset 0 :memory (memory-of (+ (.memory pair) 7)) :fixed false :word 0 :of UNKNOWN
        :holder at :guard heap/BLOCK-GUARD :what heap/VALUES)))
 (defn as-references [(b (ptr Builder)) (place X)] (-> X) (X :kind REFERENCE :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0 :of UNKNOWN
@@ -330,6 +346,7 @@
 (defn met [(b (ptr Builder)) (at u32)] (-> X)
   (let [k (give-of b at) g (get (.gives b) k) kind (.as g)
         param (x kind (cir/block-param! (.f b) at (if (= kind FLOAT) cop/T-F64 cop/T-I64)))]
+    (tracked! b param)
     (if (= (.count g) 1) (.x g) param)))
 ;;; Where the ways that meet gave nothing that anyone wants.
 (defn met-nothing [(b (ptr Builder)) (at u32)] (-> void) (met b at) (do))
@@ -372,6 +389,7 @@
         (let [k (cir-maps/site! (.maps b) v)]
           (when (!= (p/cast i64 (.sites b)) 0)
             (when (!= (cast i64 k) (len (p/load (.sites b)))) (panic "the maps number calls other than in the order they are made"))
+            (track! b v TRACKED-VALUE)
             (push! (.sites b) (.now b))
             (when (!= (p/cast i64 (.chains b)) 0)
               ; Innermost first, as frames are walked.
@@ -436,8 +454,21 @@
     (free! (mut words))
     (at! b done)
     (met b done)))
-;;; A new object of kind `kind`, held till the case is done (`release!`).
-(defn new! [(b (ptr Builder)) (kind i64)] (-> X) (x REFERENCE (plain! b (.make (.made b)) [(const! b kind)])))
+;;; A new object of kind `kind`: the next of the young space, or, where there is no room, what the runtime makes.
+(defn new! [(b (ptr Builder)) (kind i64)] (-> X)
+  (let [f (.f b) size (+ heap/HEADER (* 8 (heap/words-of-kind kind))) done (meeting-as! b REFERENCE) on (block! b) full (cold! b)
+        from (const! b (heap/at-at)) at (load-word b cop/T-I64 from 0 MAKING) next (op b cop/OP-ADD at (const! b size))
+        end (load-word b cop/T-I64 (const! b (heap/end-at)) 0 MAKING)]
+    (cir/condbr! f (.v (compare b cir/P-SLE next end)) on full)
+    (at! b on)
+    (cir/keeps! f (cir/store-mem! f from next 0 8) MAKING)
+    ; Its whole word: of its kind, neither old nor marked, and nobody asked yet which it is.
+    (cir/keeps! f (cir/store-mem! f at (const! b kind) 0 8) GUARDS)
+    (give! b done (x REFERENCE at))
+    (at! b full)
+    (give! b done (x REFERENCE (plain! b (.make (.made b)) [(const! b kind)])))
+    (at! b done)
+    (met b done)))
 ;;; A new buffer of `room` words, each `fill`, put in `place` (two words: where, and its room).
 (defn buffer-in! [(b (ptr Builder)) (place X) (room X) (fill i64)] (-> void)
   (when (!= (.kind place) PAIR) (panic "a buffer is put only where a buffer is"))
@@ -445,16 +476,12 @@
         s (cir/store-mem! (.f b) (.v place) at (.offset place) 8) t (cir/store-mem! (.f b) (.v place) (.v r) (+ (.offset place) 8) 8)]
     (cir/keeps! (.f b) s (.memory place))
     (cir/keeps! (.f b) t (.memory place))))
-;;; How many objects compiled code holds (engine/heap.coil `made-for-code`), before a case makes any.
-(defn mark! [(b (ptr Builder))] (-> X) (x INT (cir/load-mem! (.f b) cop/T-I64 (const! b (heap/count-at)) 0 8 false)))
-;;; The case that made objects since `mark` is done, and gives `r`: they are held no more, and where it
-;;; is time, the collector runs, given `r`.
-(defn release! [(b (ptr Builder)) (r X) (mark X)] (-> X)
+;;; The case that made objects is done, and gives `r`: where it is time, the collector runs, given `r`.
+(defn release! [(b (ptr Builder)) (r X)] (-> X)
   (let [f (.f b) v (as-value b r (.yes b) (.no b)) done (meeting! b) time (cold! b) on (block! b)]
-    (cir/store-mem! f (const! b (heap/count-at)) (.v mark) 0 8)
-    (let [used (cir/load-mem! f cop/T-I64 (const! b (heap/used-at)) 0 8 false)
-          limit (cir/load-mem! f cop/T-I64 (const! b (heap/limit-at)) 0 8 false)]
-      (cir/condbr! f (.v (compare b cir/P-SGT used limit)) time on))
+    (let [at (load-word b cop/T-I64 (const! b (heap/at-at)) 0 MAKING)
+          limit (load-word b cop/T-I64 (const! b (heap/limit-at)) 0 MAKING)]
+      (cir/condbr! f (.v (compare b cir/P-SGT at limit)) time on))
     (at! b on)
     (give! b done v)
     (at! b time)
