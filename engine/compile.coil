@@ -19,6 +19,7 @@
 (import "native-backend.jit.code" :as code)
 (import "stogir-runtime.engine.heap" :as heap)
 (import "stogir-runtime.engine.build" :as build)
+(import "stogir-runtime.engine.site" :as site)
 (import "stogir-runtime.engine.ir" :as ir)
 (import "stogir-runtime.engine.language" :as language :use [Language])
 
@@ -166,6 +167,7 @@
         missed (build/cold! b) done (build/meeting! b)]
     (for [j (range 0 (len (.args i)))]
       (push! (mut x) (if (fixed? k (.a i) j) (build/word-of b (get (.args i) j)) (use-x k (get (.args i) j)))))
+    (set! (.plain b) (site/plain? (.site i)))
     (let [build-operation (.build-operation l) r (build-operation b (.a i) (data (slice x)) (len x) (.site i) missed)]
       (build/give! b done r)
       (build/at! b missed)
@@ -339,7 +341,7 @@
         maps (code/mapping! (.maker c) f level)
         (mut sites) (ArrayList::new [i64] heap)
         (mut chains) (ArrayList::new [(ArrayList i64)] heap)
-        (mut builder) (build/Builder :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps
+        (mut builder) (build/Builder :plain false :f f :runtime (data (slice (.runtime c))) :yes (.yes (.language c)) :no (.no (.language c)) :maps maps
                                      :now -1 :sites (p/cast (ptr (ArrayList i64)) (mut sites)) :gives (build/no-gives) :calls 0 :made (.made c)
                                      :inline (fnptr-of inline) :context (p/cast (ptr i8) 0) :chain (build/no-chain)
                                      :chains (p/cast (ptr (ArrayList (ArrayList i64))) (mut chains)))

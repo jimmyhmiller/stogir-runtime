@@ -4,7 +4,7 @@
 op Call(f, args...)
   | f: Closure, per to = f.function, not to.varies => enter f(f, args... to to.arity else Nil)
   | f: Closure => enter f(f, args... to f.function.arity else Nil, packed(args, f.function.arity))
-  | f: Native  => f.code(args... at least f.arity else Nil)
+  | f: Native, per c = f.code => c(args... at least f.arity else Nil)
   | => call_other(f, packed(args, 0))
 # The last of what it is given may be many.
 op CallMany(f, args...)
@@ -79,5 +79,6 @@ op Goes(i, limit, step)
 op Is(a) | => not (a is Nil)
 # The next values of `for … in`: what the function gives for the state and the last first value.
 op Next(f, s, c)
+  | f: Native, per code = f.code => code(s, c)
   | => again Call(f, s, c)
 fn callable(v: Value): Truth = v is Closure or v is Native or v is Wrapped or v is Matches

@@ -25,7 +25,12 @@
 ;;; Built (compiled code), `allocates` says whether what is built makes objects, `depth` how many
 ;;; calls it is built inside (`call!`), and `paths` the reads guards named (`remember!`).
 (defstruct Scope [(m (ptr Model)) (names (ArrayList Name)) (gives Type) (way String) (refused (ptr bool)) (allocates (ptr bool)) (depth i64)
-                  (paths (ArrayList Name)) (tails (ArrayList i64))])
+                  (paths (ArrayList Name)) (tails (ArrayList i64))
+                  ; Built: `partial`, set where some of it is left to the runtime when it is come to (`leaves!`);
+                  ; `wrote`, where it has changed something by then, after which nothing may be; `returns`, the
+                  ; meeting of what the function built in place gives where it returns (none: ""); and `branch`,
+                  ; whether what is built is only done where a test says so.
+                  (partial (ptr bool)) (wrote (ptr bool)) (returns String) (branch bool)])
 (defn built? [(s Scope)] (-> bool) (= (.way s) BUILT))
 ;;; A word of the vocabulary, said of `with`.
 (defn does [(s Scope) (word String) (with String)] (-> String)
@@ -62,14 +67,29 @@
 (defn nothing [] (-> Type) (Type::Nothing))
 (defn never? [(t Type)] (-> bool) (types/same? t (Type::Never)))
 
-(defn scope [(m (ptr Model)) (gives Type)] (-> Scope) (Scope :m m :names (list [Name]) :gives gives :way DONE :refused (p/cast (ptr bool) 0) :allocates (p/cast (ptr bool) 0) :depth 0 :paths (list [Name]) :tails (list [i64])))
+(defn scope [(m (ptr Model)) (gives Type)] (-> Scope) (Scope :m m :names (list [Name]) :gives gives :way DONE :refused (p/cast (ptr bool) 0) :allocates (p/cast (ptr bool) 0) :depth 0 :paths (list [Name]) :tails (list [i64])
+         :partial (p/cast (ptr bool) 0) :wrote (p/cast (ptr bool) 0) :returns "" :branch false))
 (defn copy [(s Scope)] (-> Scope)
   (let [(mut names) (list [Name]) (mut paths) (list [Name])]
     (for [n (.names s)] (push! (mut names) n))
     (for [n (.paths s)] (push! (mut paths) n))
-    (Scope :m (.m s) :names names :gives (.gives s) :way (.way s) :refused (.refused s) :allocates (.allocates s) :depth (.depth s) :paths paths :tails (.tails s))))
-;;; What is built makes objects.
-(defn allocates! [(s Scope)] (-> void) (when (!= (p/cast i64 (.allocates s)) 0) (store! (.allocates s) true)))
+    (Scope :m (.m s) :names names :gives (.gives s) :way (.way s) :refused (.refused s) :allocates (.allocates s) :depth (.depth s) :paths paths :tails (.tails s)
+           :partial (.partial s) :wrote (.wrote s) :returns (.returns s) :branch (.branch s))))
+(defn flag! [(at (ptr bool))] (-> void) (when (!= (p/cast i64 at) 0) (store! at true)))
+(defn flag? [(at (ptr bool))] (-> bool) (and (!= (p/cast i64 at) 0) (load at)))
+;;; What is built makes objects, which it then has to let go of: a change, as any other.
+(defn allocates! [(s Scope)] (-> void) (flag! (.allocates s)) (flag! (.wrote s)))
+;;; What is built as part of the same as `s` is, in a scope of its own.
+(defn as-part-of! [(own (mut Scope)) (s Scope)] (-> void)
+  (set! (.way own) (.way s))
+  (set! (.refused own) (.refused s))
+  (set! (.allocates own) (.allocates s))
+  (set! (.partial own) (.partial s))
+  (set! (.wrote own) (.wrote s)))
+;;; Whether the runtime may do the whole operation instead, from here: only where nothing was changed yet.
+(defn may-leave? [(s Scope)] (-> bool) (and (built? s) (and (!= (p/cast i64 (.partial s)) 0) (not (flag? (.wrote s))))))
+;;; The runtime does the whole operation, where this is come to.
+(defn leaves! [(s Scope)] (-> String) (flag! (.partial s)) "(build/leave! b missed)")
 ;;; How many calls deep compiled code builds what it calls in place.
 (const DEEPEST 3)
 (defn declare! [(s (mut Scope)) (name String) (type Type)] (-> String)
@@ -102,7 +122,9 @@
       (match wanted
         (Type::Maybe [of]
           (match is
-            (Type::Nothing [] (if (= code "") (types/empty-value wanted) (format a "(do {} {})" code (types/empty-value wanted))))
+            (Type::Nothing []
+              (let [none (cond (not (built? s)) (types/empty-value wanted) (types/reference? wanted) "(build/no-object b)" :else "(build/word-of b heap/ABSENT)")]
+                (if (= code "") none (format a "(do {} {})" code none))))
             (_ (fit s n x (load of)))))
         (Type::Any []
           (match is
@@ -185,9 +207,10 @@
       (= t "again") (again! (mut s) n)
       ; The program ends with this error. Only the runtime ends it.
       (= t "raise")
-        (do (done-only s n "an error")
+        (if (may-leave? s) (made (leaves! s) (Type::Never))
+          (do (done-only s n "an error")
             (let [x (made! (mut s) (tree/child n 0))]
-              (made (if (types/same? (.type x) (Type::Bytes)) (format a "(fail/stop! {})" (.code x)) (format a "(fail/raise! {})" (fit s n x (Type::Any)))) (Type::Never))))
+              (made (if (types/same? (.type x) (Type::Bytes)) (format a "(fail/stop! {})" (.code x)) (format a "(fail/raise! {})" (fit s n x (Type::Any)))) (Type::Never)))))
       (= t "new") (new! (mut s) n)
       (= t "array")
         (do (done-only s n "a new buffer")
@@ -231,6 +254,14 @@
 (defn test! [(s (mut Scope)) (whole Node)] (-> String)
   (let [a (expansion-allocator) n (inner whole)]
     (cond
+      ; Where a part is only safe once those before it hold, each is tested after them.
+      (and (built? s) (and (tree/tag? n "and") (in-turn? n)))
+        (let [no (format a "no-{}" (.id n)) yes (format a "yes-{}" (.id n)) (mut own) (copy s) (mut out) (StringBuilder::new a)]
+          (format! (mut out) "(let [{} (build/block! b) {} (build/meeting-as! b build/TRUTH)]" no yes)
+          (for [part (tree/children n)]
+            (do (format! (mut out) " (build/need! b {} {})" (test! (mut own) part) no) (learn! (mut own) part)))
+          (format! (mut out) " (build/give! b {} (build/truth b true)) (build/at! b {}) (build/give! b {} (build/truth b false)) (build/at! b {}) (build/met b {}))" yes no yes yes yes)
+          (finish! (mut out)))
       (and (built? s) (or (tree/tag? n "and") (tree/tag? n "or")))
         (let [(mut x) ""]
           (for [part (tree/children n)]
@@ -258,6 +289,16 @@
               (compare! (mut s) left (tree/text how) right)))
       :else (wanted! (mut s) n (Type::Truth)))))
 
+;;; Whether a part of `n` looks into a buffer or a text, or a part before the last finds out a kind.
+(defn in-turn? [(n Node)] (-> bool)
+  (let [parts (tree/children n) (mut is) false]
+    (for [i (range 0 (len parts))]
+      (let [part (inner (get parts i))]
+        (when (looks? part) (set! is true))
+        (when (and (< i (- (len parts) 1)) (and (tree/tag? part "test") (tree/tag? (tree/child part 1) "kind"))) (set! is true))))
+    is))
+(defn looks? [(n Node)] (-> bool)
+  (or (tree/tag? n "at") (let [(mut is) false] (for [c (tree/children n)] (when (looks? c) (set! is true))) is)))
 (defn is! [(s (mut Scope)) (left Node) (type Type) (at Node)] (-> String)
   (let [a (expansion-allocator) x (made! (mut s) left) word (word? (.type x))]
     (cond
@@ -322,7 +363,8 @@
 ;;; The first `end` parts of `n`.
 (defn post-to! [(s (mut Scope)) (n Node) (end i64)] (-> Made)
   (let [a (expansion-allocator) parts (tree/children n) first (get parts 0)
-        called (and (tree/tag? first "name") (and (> end 1) (tree/tag? (get parts 1) "args")))
+        ; A function by its name; but a name that is given here is of a value.
+        called (and (tree/tag? first "name") (and (> end 1) (and (tree/tag? (get parts 1) "args") (not (named? s (tree/text first))))))
         (mut x) (if called (call! (mut s) first (get parts 1)) (made! (mut s) first))]
     (for [i (range (if called 2 1) end)]
       (let [part (get parts i)]
@@ -339,6 +381,10 @@
                 (Type::Bytes [] (if (= (tree/name-of part) "length") (made (does s "length" (.code x)) (Type::Int)) (tree/fail part "of a text there is only its length")))
                 (Type::Words [] (if (= (tree/name-of part) "count") (made (does s "count" (.code x)) (Type::Int)) (tree/fail part "of the rest there is only its count")))
                 (_ (let [p (place! (mut s) x n part)] (if (.still p) (still-read s (loaded s (.code p)) (.type p)) (made (loaded s (.code p)) (.type p))))))
+            ; A native function that is known as the code is made may be built in place (cases.coil `native-built!`).
+            (and (and (built? s) (!= (p/cast i64 (.partial s)) 0)) (and (tree/tag? part "args") (types/same? (.type x) (Type::Native))))
+              (do (flag! (.partial s))
+                  (made (native-call! (mut s) (.code x) part) (Type::Any)))
             (and (tree/tag? part "args") (types/same? (.type x) (Type::Native)))
               (do (done-only s part "a call of a native function")
                   (let [given (tree/children part)]
@@ -348,6 +394,20 @@
             :else (tree/fail part "only a function that has a name is called here, or a native one")))))
     x))
 
+;;; A native function built in place, given values one by one, and then maybe the rest, of which there
+;;; are at least so many.
+(defn native-call! [(s (mut Scope)) (code String) (args Node)] (-> String)
+  (let [a (expansion-allocator) given (tree/children args) (mut first) (StringBuilder::new a) (mut rest) "(slice::new (p/cast (ptr build/X) 0) 0)" (mut fill) "(build/x build/NONE (: 0 u32))"]
+    (for [i (range 0 (len given))]
+      (let [g (get given i)]
+        (if (tree/tag? g "spread")
+            (do (when (!= i (- (len given) 1)) (done-only s g "a spread before others"))
+                (set! rest (spread-words! (mut s) g))
+                (when (= (tree/count-of g) 2)
+                  (let [how (tree/child g 1)]
+                    (if (tree/tag? how "least") (set! fill (wanted! (mut s) (tree/child how 1) (Type::Any))) (done-only s g "some of the rest")))))
+            (format! (mut first) " {}" (wanted! (mut s) g (Type::Any))))))
+    (format a "(build-native b {} (build/joined [{}] {}) {} missed)" code (let [f (finish! (mut first))] (if (= f "") "(build/x build/NONE (: 0 u32))" f)) rest fill)))
 ;;; Arguments as words: those written one by one, and then the rest, where `args...` is last.
 (defn words! [(s (mut Scope)) (args Node)] (-> String) (words-after! (mut s) args ""))
 (defn words-after! [(s (mut Scope)) (args Node) (before String)] (-> String)
@@ -454,6 +514,9 @@
         :else (match t (Type::Bytes [] "hold-bytes!") (Type::Words [] "hold-words!") (Type::Fiber [] "hold-fiber!")
                 (Type::Many [of] (cond (types/reference? (load of)) "hold-references!" (types/same? (load of) (Type::Int)) "hold-plains!" :else "hold-values!"))
                 (_ ""))))
+;;; What is called by a name, and is no function of the description.
+(defn vocabulary? [(n Node)] (-> bool)
+  (and (tree/tag? n "name") (let [name (tree/text n)] (or (= name "whole") (or (= name "real") (or (= name "grown") (= name "truth")))))))
 ;;; Whether what `n` says may run functions of the program.
 (defn runs? [(m (ptr Model)) (n Node)] (-> bool)
   (let [t (tree/tag n)]
@@ -469,7 +532,7 @@
               (let [f (if (and (= i 1) (tree/tag? (get parts 0) "name")) (model/function-named (load m) (tree/text (get parts 0))) -1)]
                 (if (>= f 0) (when (.runs (get (.functions (load m)) f)) (set! is true))
                     ; A native function, which may do anything, is no function by name.
-                    (when (> i 1) (set! is true))))))
+                    (when (or (> i 1) (not (vocabulary? (get parts 0)))) (set! is true))))))
           (or is (any-runs? m n)))
       :else (any-runs? m n))))
 (defn any-runs? [(m (ptr Model)) (n Node)] (-> bool)
@@ -608,12 +671,15 @@
     (when (< f 0) (tree/fail name (format a "there is no function {}" (tree/text name))))
     (let [to (get (.functions m) f) (mut own) (scope (.m s) (.gives to))]
       (when (!= (len given) (len (.params to))) (tree/fail args (format a "{} takes {}, and is given {}" (.name to) (len (.params to)) (len given))))
-      (if (or (.given to) (>= (.depth s) DEEPEST))
+      (if (or (and (.given to) (not (given-built? (.name to)))) (>= (.depth s) DEEPEST))
           (do (done-only s name "a call") (made "(build/word-of b heap/ABSENT)" (.gives to)))
+        (if (.given to)
+          (do (format! (mut out) "(build/{} b" (.name to))
+              (for [i (range 0 (len given))] (format! (mut out) " {}" (wanted! (mut s) (get given i) (.type (get (.params to) i)))))
+              (made (format a "{})" (finish! (mut out))) (.gives to)))
           (do
-            (set! (.way own) (.way s))
-            (set! (.refused own) (.refused s))
-            (set! (.allocates own) (.allocates s))
+            (as-part-of! (mut own) s)
+            (set! (.branch own) false)
             (set! (.depth own) (+ (.depth s) 1))
             (for [n (.paths s)] (push! (mut (.paths own)) n))
             ; Each parameter a Coil name of its own, so that what it is given is of the caller's.
@@ -622,9 +688,38 @@
               (let [p (get (.params to) i) code (format a "i{}-{}-{}" (.depth s) i (.name p))]
                 (format! (mut out) "{} {} " code (wanted! (mut s) (get given i) (.type p)))
                 (push! (mut (.names own)) (Name :name (.name p) :code code :type (.type p) :held (.type p)))))
-            (let [x (made! (mut own) (.body to)) gives (.gives to)]
-              (format! (mut out) "] {})" (if (types/same? gives (nothing)) (.code x) (fit own (.body to) x gives)))
-              (made (finish! (mut out)) gives)))))))
+            (let [gives (.gives to) meets (returns? (.body to)) at (format a "ret-{}-{}" (.depth s) (.id name))]
+              (when meets
+                (set! (.returns own) at)
+                (when (not (meets? gives)) (done-only s name "a function that returns a buffer or a text")))
+              (let [x (made! (mut own) (.body to))
+                    code (cond (never? (.type x)) (.code x)
+                               (types/same? gives (nothing)) (.code x)
+                               (and meets (ends? x gives)) (.code x)
+                               :else (fit own (.body to) x gives))]
+                (if (not meets) (format! (mut out) "] {})" code)
+                    (do
+                      (format! (mut out) "{} (build/meeting-as! b build/{})] {}" at (meets-as gives)
+                        (cond (never? (.type x)) code
+                              (types/same? gives (nothing)) (format a "{} (build/give! b {} (build/word-of b heap/ABSENT))" code at)
+                              ; What comes after a return is never come to.
+                              (ends? x gives) code
+                              :else (format a "(build/give! b {} {})" at code)))
+                      (format! (mut out) " (build/at! b {}) {})" at (if (types/same? gives (nothing)) (format a "(build/met-nothing b {})" at) (met-as at gives)))))
+                (made (finish! (mut out)) gives)))))))))
+;;; Whether a function that gives `gives`, and has a return, ends in one: it says nothing at its end,
+;;; where nothing is no answer of its own.
+(defn ends? [(x Made) (gives Type)] (-> bool)
+  (and (types/same? (.type x) (nothing)) (match gives (Type::Maybe [_] false) (_ true))))
+;;; What a function of the runtime does that is an instruction or two (engine/build.coil has each by its name).
+(const GIVEN-BUILT ["number_sqrt" "number_floor" "number_ceil"])
+(defn given-built? [(name String)] (-> bool) (let [(mut is) false] (for [g GIVEN-BUILT] (when (= g name) (set! is true))) is))
+(defn returns? [(n Node)] (-> bool)
+  (or (tree/tag? n "return") (let [(mut is) false] (for [c (tree/children n)] (when (returns? c) (set! is true))) is)))
+;;; Whether ways that give this can meet, and as what.
+(defn meets? [(t Type)] (-> bool) (match t (Type::Many [_] false) (Type::Bytes [] false) (Type::Words [] false) (_ true)))
+(defn meets-as [(t Type)] (-> String) (if (or (types/same? t (nothing)) (or (never? t) (not (meets? t)))) "VALUE" (types/built t)))
+(defn met-as [(at String) (t Type)] (-> String) (format (expansion-allocator) "(build/met b {})" at))
 ;;; What the language takes for true is a test of a word or two, so compiled code does it itself.
 (defn truth-in-place! [(s (mut Scope)) (name Node) (args Node)] (-> Made)
   (let [m (load (.m s)) f (get (.functions m) (model/function-named m "truth")) x (made! (mut s) (tree/child args 0)) (mut own) (scope (.m s) (Type::Truth))]
@@ -686,7 +781,7 @@
                     (let [x (made! (mut s) value)]
                       (if (types/same? (.type x) (nothing))
                           (if (= (.code x) "")
-                              (do (format! (mut out) "g-{} (build/word-of b {}) " (.name f) (if (types/reference? (.type f)) "0" "heap/ABSENT"))
+                              (do (format! (mut out) "g-{} {} " (.name f) (fit s value x (.type f)))
                                   (format! (mut stores) " (build/store b {} g-{})" place (.name f)))
                               (do (done-only s g "nothing in a new object") (format! (mut out) "g-{} (build/word-of b 0) " (.name f))))
                           (do (format! (mut out) "g-{} {} " (.name f) (fit s value x (.type f)))
@@ -697,14 +792,16 @@
 
 ;;; A text with others in it.
 (defn template! [(s (mut Scope)) (n Node)] (-> Made)
-  (done-only s n "a text")
+  (if (and (built? s) (= (len (tree/children n)) (if (tree/has? n "chars") 1 0)))
+      (made (format (expansion-allocator) "(build/text b \"{}\")" (if (tree/has? n "chars") (tree/raw (tree/child n 0)) "")) (Type::Bytes))
+  (do (done-only s n "a text")
   (let [(mut holes) (list [Node])] (for [part (tree/children n)] (when (tree/tag? part "hole") (push! (mut holes) (tree/child part 0)))) (in-order s holes))
   (let [a (expansion-allocator) (mut x) "" (mut any) false]
     (for [part (tree/children n)]
       (let [piece (if (tree/tag? part "chars") (format a "(text/of \"{}\")" (tree/raw part)) (shown! (mut s) (tree/child part 0)))]
         (set! x (if any (format a "(text/join {} {})" x piece) piece))
         (set! any true)))
-    (made (if any x "(text/of \"\")") (Type::Bytes))))
+    (made (if any x "(text/of \"\")") (Type::Bytes))))))
 (defn shown! [(s (mut Scope)) (n Node)] (-> String)
   (let [a (expansion-allocator) x (made! (mut s) n)]
     (cond (types/same? (.type x) (Type::Bytes)) (.code x)
@@ -723,8 +820,42 @@
                 (Type::Maybe [of] (if (types/same? (load of) y) x (mismatch s n y x)))
                 (_ (match y (Type::Maybe [of] (if (types/same? (load of) x) y (mismatch s n y x))) (_ (Type::Any)))))))
 
+;;; One way of a choice, built; or, where only the runtime can do that, left to it (`leaves!`) where
+;;; nothing was changed before.
+(defn way! [(s (mut Scope)) (n Node)] (-> Made)
+  (let [(mut refused) false outer (.refused s) may (may-leave? s)]
+    (set! (.branch s) true)
+    (when may (set! (.refused s) (p/cast (ptr bool) (mut refused))))
+    (let [x (made! (mut s) n)]
+      (set! (.refused s) outer)
+      (if refused
+          (do (store! (.wrote s) false) (Made :code (leaves! s) :type (.type x) :still true))
+          x))))
+(defn if-built! [(s (mut Scope)) (n Node)] (-> Made)
+  (let [a (expansion-allocator) two (= (tree/count-of n) 3) id (.id n) (mut yes) (copy s) (mut no) (copy s) c (test! (mut yes) (tree/child n 0))
+        wrote (flag? (.wrote s))]
+    (learn! (mut yes) (tree/child n 0))
+    ; `still` says of a way that it is left to the runtime.
+    (let [x (way! (mut yes) (tree/child n 1)) x-wrote (flag? (.wrote s))]
+      (when (and (not wrote) (!= (p/cast i64 (.wrote s)) 0)) (store! (.wrote s) false))
+      (let [y (if two (way! (mut no) (tree/child n 2)) (made "" (nothing)))
+            type (if two (wider s n (.type x) (.type y)) (nothing)) gone (or (never? type) (types/same? type (nothing)))]
+        (when x-wrote (flag! (.wrote s)))
+        (when (and (.still x) (or (not two) (.still y))) (when two (done-only s n "a choice")))
+        (when (not (meets? type)) (done-only s n "a choice of buffers or texts"))
+          (made (format a "(let [t-{} {} no-{} (build/block! b) on-{} (build/meeting-as! b build/{})] (when (not (build/never? t-{})) (build/need! b t-{} no-{}) {}) (when (not (build/always? t-{})) (when (build/never? t-{}) (build/leave! b no-{})) (build/at! b no-{}) {}) (build/at! b on-{}) {})"
+                        id c id id (meets-as type) id id id (gives-way s n x type id gone) id id id id (gives-way s n y type id gone) id
+                        (if gone (format a "(build/met-nothing b on-{})" id) (met-as (format a "on-{}" id) type)))
+                type)))))
+(defn gives-way [(s Scope) (n Node) (z Made) (type Type) (id i64) (gone bool)] (-> String)
+  (let [a (expansion-allocator)]
+    (cond (or (.still z) (never? (.type z))) (.code z)
+          gone (format a "{} (build/give! b on-{} (build/word-of b heap/ABSENT))" (.code z) id)
+          :else (format a "(build/give! b on-{} {})" id (fit s n z type)))))
+
 (defn if! [(s (mut Scope)) (n Node)] (-> Made)
-  (done-only s n "a choice")
+  (if (built? s) (if-built! (mut s) n) (if-done! (mut s) n)))
+(defn if-done! [(s (mut Scope)) (n Node)] (-> Made)
   (let [a (expansion-allocator) (mut yes) (copy s) c (test! (mut yes) (tree/child n 0))]
     (learn! (mut yes) (tree/child n 0))
     (let [x (made! (mut yes) (tree/child n 1))]
@@ -749,8 +880,11 @@
                   code (declare! (mut s) (tree/name-of step) (.type x))]
               (format! (mut out) " (let [(mut {}) {}]" code (.code x))
               (set! open (+ open 1)))
-          (and (built? s) (or (= t "for") (= t "while") (= t "return")))
+          (and (built? s) (or (= t "for") (= t "while") (and (= t "return") (= (.returns s) ""))))
             (done-only s step "a loop, or a return")
+          (and (built? s) (= t "return"))
+            (let [x (if (= (tree/count-of step) 0) "(build/word-of b heap/ABSENT)" (wanted! (mut s) (tree/child step 0) (.gives s)))]
+              (format! (mut out) " (build/give! b {} {}) (build/at! b (build/block! b))" (.returns s) x))
           (= t "for")
             (let [from (wanted! (mut s) (tree/child step 1) (Type::Int)) to (wanted! (mut s) (tree/child step 2) (Type::Int))
                   (mut own) (copy s) code (declare! (mut own) (tree/name-of step) (Type::Int))]
@@ -775,7 +909,10 @@
 (defn set-step! [(s (mut Scope)) (n Node)] (-> String)
   (let [a (expansion-allocator) target (inner (tree/child n 0)) value (tree/child n 1)]
     (if (tree/tag? target "name")
-        (let [x (look s target)] (format a "(set! {} {})" (.code x) (wanted! (mut s) value (.held x))))
+        (let [x (look s target)]
+          ; What a name says is known as the code is made, and so is the same whichever way was come.
+          (when (and (built? s) (.branch s)) (done-only s target "a new value for a name, in a choice"))
+          (format a "(set! {} {})" (.code x) (wanted! (mut s) value (.held x))))
         (let [parts (tree/children target) last (get parts (- (len parts) 1)) (mut x) (made! (mut s) (get parts 0))]
           (for [i (range 1 (- (len parts) 1))]
             (let [part (get parts i) p (if (tree/tag? part "at") (element! (mut s) x part) (place! (mut s) x target part))]
@@ -784,7 +921,7 @@
           (let [p (cond (tree/tag? last "at") (element! (mut s) x last)
                         (tree/tag? last "dot") (do (changes s x last) (place! (mut s) x target last))
                         :else (tree/fail last "nothing can be put into what a call gives"))]
-            (let [x (wanted! (mut s) value (.type p))] (if (built? s) (does s "store" (both (.code p) x)) (format a "(store! {} {})" (.code p) x))))))))
+            (let [x (wanted! (mut s) value (.type p))] (flag! (.wrote s)) (if (built? s) (does s "store" (both (.code p) x)) (format a "(store! {} {})" (.code p) x))))))))
 ;;; Only a field that says so changes.
 (defn changes [(s Scope) (of Made) (name Node)] (-> void)
   (let [m (load (.m s)) k (object-number (.type of))]

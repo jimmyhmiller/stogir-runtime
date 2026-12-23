@@ -44,7 +44,10 @@
 (defstruct Builder [(f (ptr cir/Func)) (runtime (ptr u32)) (yes i64) (no i64) (maps (ptr cir-maps/Maps)) (now i64) (sites (ptr (ArrayList i64)))
                     (gives (ArrayList Give)) (calls i64) (made Made)
                     (inline (fnptr (cc/NativeCc::C) [(ptr Builder) (ptr i8) i64 (ptr X) i64] X)) (context (ptr i8))
-                    (chain (ArrayList i64)) (chains (ptr (ArrayList (ArrayList i64))))])
+                    (chain (ArrayList i64)) (chains (ptr (ArrayList (ArrayList i64))))
+                    ; Whether the operation that is built is to be done by the runtime where it is not all built here:
+                    ; as what is left to the runtime was come to too often there (engine/site.coil `missed!`).
+                    (plain bool)])
 (const NONE -1)
 (defn no-inline :cc (cc/NativeCc::C) [(b (ptr Builder)) (context (ptr i8)) (code i64) (args (ptr X)) (count i64)] (-> X) (x NONE (: 0 u32)))
 (defn no-chain [] (-> (ArrayList i64)) (ArrayList::new [i64] (malloc-allocator)))
@@ -73,11 +76,15 @@
 
 ;;; ---- written down ----------------------------------------------------------------------------
 (defn int [(b (ptr Builder)) (n i64)] (-> X) (x INT (const! b n)))
+;;; A word that is no value, known as the code is made.
+(defn known [(b (ptr Builder)) (n i64)] (-> X) (fixed INT (const! b n) n))
 (defn truth [(b (ptr Builder)) (t bool)] (-> X) (fixed TRUTH (const! b (if t 1 0)) (if t 1 0)))
 (defn float [(b (ptr Builder)) (n f64)] (-> X) (x FLOAT (cir/const! (.f b) cop/T-F64 (cast u64 (heap/bits n)) 0)))
 (defn word-of [(b (ptr Builder)) (v i64)] (-> X) (fixed VALUE (const! b v) v))
 (defn fixed-object? [(a X)] (-> bool) (and (.fixed a) (= (& (.word a) heap/OBJECT) heap/OBJECT)))
 (defn object-of [(b (ptr Builder)) (o (ptr heap/Object))] (-> X) (fixed REFERENCE (const! b (p/cast i64 o)) (p/cast i64 o)))
+
+(defn no-object [(b (ptr Builder))] (-> X) (fixed REFERENCE (const! b 0) 0))
 
 ;;; ---- numbers -----------------------------------------------------------------------------------
 (defn arithmetic [(b (ptr Builder)) (whole i64) (real i64) (a X) (c X)] (-> X)
@@ -158,7 +165,7 @@
         (compare b cir/P-EQ k (const! b kind)))))
 (defn there [(b (ptr Builder)) (a X)] (-> X) a)
 (defn present [(b (ptr Builder)) (a X)] (-> X) a)
-(defn none? [(b (ptr Builder)) (a X)] (-> X) (compare b cir/P-EQ (.v a) (const! b 0)))
+(defn none? [(b (ptr Builder)) (a X)] (-> X) (if (.fixed a) (truth b (= (.word a) 0)) (compare b cir/P-EQ (.v a) (const! b 0))))
 (defn choose [(b (ptr Builder)) (t X) (yes i64) (no i64)] (-> X)
   (x VALUE (cir/op3! (.f b) cop/OP-SELECT cop/T-I64 (.v t) (const! b yes) (const! b no) 0 0)))
 (defn same? [(b (ptr Builder)) (a X) (c X)] (-> X)
@@ -215,8 +222,28 @@
     (X :kind VALUE :v (op b cop/OP-ADD at (op b cop/OP-SHL (.v i) (const! b 3))) :offset 0 :memory (memory-of (+ (.memory pair) 7)) :fixed false :word 0 :of UNKNOWN)))
 (defn as-references [(b (ptr Builder)) (place X)] (-> X) (X :kind REFERENCE :v (.v place) :offset (.offset place) :memory (.memory place) :fixed false :word 0 :of UNKNOWN))
 
+;;; Whether a test is known, as the code is made, to hold always, or never.
+(defn always? [(t X)] (-> bool) (and (.fixed t) (!= (.word t) 0)))
+(defn never? [(t X)] (-> bool) (and (.fixed t) (= (.word t) 0)))
+;;; Some values, and others after them. The first of `xs` may be of no kind, and is none then.
+(defn joined [(xs (slice X)) (more (slice X))] (-> (slice X))
+  (let [(mut out) (ArrayList::new [X] (malloc-allocator))]
+    (for [y xs] (when (!= (.kind y) NONE) (push! (mut out) y)))
+    (for [y more] (push! (mut out) y))
+    (slice out)))
+;;; A text that is written down, in memory that stays.
+(defn text [(b (ptr Builder)) (t String)] (-> X)
+  (let [at (p/cast (ptr i64) (heap/memory! 16))]
+    (store! at (p/cast i64 (data (cast (slice u8) t))))
+    (store! (p/index at 1) (len t))
+    (x PAIR (const! b (p/cast i64 at)))))
+
 ;;; ---- between numbers ---------------------------------------------------------------------------------
 (defn whole [(b (ptr Builder)) (a X)] (-> X) (x INT (cir/op1! (.f b) cop/OP-FPTOSI cop/T-I64 (.v a) 64 1)))
+;;; What engine/given.coil has by these names. FRINT 2 is down, and 1 up.
+(defn number_sqrt [(b (ptr Builder)) (a X)] (-> X) (x FLOAT (cir/op1! (.f b) cop/OP-FSQRT cop/T-F64 (.v a) 0 0)))
+(defn number_floor [(b (ptr Builder)) (a X)] (-> X) (x FLOAT (cir/op1! (.f b) cop/OP-FRINT cop/T-F64 (.v a) 2 0)))
+(defn number_ceil [(b (ptr Builder)) (a X)] (-> X) (x FLOAT (cir/op1! (.f b) cop/OP-FRINT cop/T-F64 (.v a) 1 0)))
 (defn real [(b (ptr Builder)) (a X)] (-> X) (x FLOAT (cir/op1! (.f b) cop/OP-SITOFP cop/T-F64 (.v a) 64 0)))
 ;;; Of these, `n`: with `fill` where there are fewer. How many has to be known as the code is made: where it
 ;;; is not, the runtime does it (`missed`).
@@ -252,16 +279,19 @@
 (defn meeting! [(b (ptr Builder))] (-> u32) (meeting-as! b VALUE))
 ;;; A meeting where what each way gives is of `kind`: a value, a truth or a number (FLOAT).
 (defn meeting-as! [(b (ptr Builder)) (kind i64)] (-> u32)
-  (when (not (or (= kind VALUE) (or (= kind TRUTH) (= kind FLOAT)))) (panic "ways meet with a value, a truth or a number only"))
+  (when (= kind PAIR) (panic "ways do not meet with a buffer or a text"))
   (let [at (block! b)] (push! (field b gives) (Give :to at :count 0 :x (x kind (: 0 u32)) :as kind)) at))
 (defn met [(b (ptr Builder)) (at u32)] (-> X)
   (let [k (give-of b at) g (get (.gives b) k) kind (.as g)
         param (x kind (cir/block-param! (.f b) at (if (= kind FLOAT) cop/T-F64 cop/T-I64)))]
     (if (= (.count g) 1) (.x g) param)))
+;;; Where the ways that meet gave nothing that anyone wants.
+(defn met-nothing [(b (ptr Builder)) (at u32)] (-> void) (met b at) (do))
 ;;; `a` as of `kind` (`meeting-as!`). A value is taken for the truth or the number it is.
 (defn as-met [(b (ptr Builder)) (a X) (kind i64)] (-> X)
   (cond (= kind VALUE) (as-value b a (.yes b) (.no b))
         (= kind (.kind a)) a
+        (and (= kind REFERENCE) (= (.kind a) VALUE)) (object b a)
         (and (= kind FLOAT) (= (.kind a) VALUE)) (as-number b a)
         (and (= kind TRUTH) (= (.kind a) VALUE)) (compare b cir/P-EQ (.v a) (const! b (.yes b)))
         :else (panic "what a way gives is not of the kind they meet with")))

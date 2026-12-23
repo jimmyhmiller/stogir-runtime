@@ -11,7 +11,8 @@
 ;;; goes on to the next case there. A case may have more keys than one, each got from what is found
 ;;; before it: those after the first are among the found words. Of keys with which the case does not
 ;;; fit, that word is minus how many there were by then, and only the words till then are there. A full site remembers nothing more. After the entries, a word of
-;;; which cases were done there, a bit each, so that better code is made of those alone.
+;;; which cases were done there, a bit each, so that better code is made of those alone, and one of
+;;; how often better code left the place to the runtime.
 (module stogir-runtime.engine.site)
 (import "coil.primitive" :as p)
 (import "stogir-runtime.engine.heap" :as heap)
@@ -35,9 +36,10 @@
     (.all s)))
 
 (defn site! [] (-> (ptr i64))
-  (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 2 (* ENTRIES WIDTH)))))]
+  (let [at (p/cast (ptr i64) (heap/memory! (* 8 (+ 3 (* ENTRIES WIDTH)))))]
     (store! at 0)
     (store! (taken-at at) 0)
+    (store! (p/index (taken-at at) 1) 0)
     (all)
     (let [s (field the-sites cell)] (push! (field s all) at))
     at))
@@ -47,6 +49,11 @@
 
 (defn entries [(site (ptr i64))] (-> i64) (if (none? site) 0 (load site)))
 (defn taken-at [(site (ptr i64))] (-> (ptr i64)) (p/index site (+ 1 (* ENTRIES WIDTH))))
+;;; Better code met here what it was not made for, or left what it had to the runtime. A place where
+;;; that is so often is to have what the runtime does whole (`plain?`).
+(const OFTEN 24)
+(defn missed! [(site (ptr i64))] (-> void) (when (not (none? site)) (let [at (p/index (taken-at site) 1)] (store! at (+ (load at) 1)))))
+(defn plain? [(site (ptr i64))] (-> bool) (and (not (none? site)) (>= (load (p/index (taken-at site) 1)) OFTEN)))
 ;;; Case `case` was done here. Of more than there are bits for, all are as done.
 (defn taken! [(site (ptr i64)) (case i64)] (-> void)
   (when (not (none? site))

@@ -1,0 +1,18 @@
+235737.408438	4	true	inf
+false	tests/lua/natives.lua:3: bad argument #1 to 'sqrt' (number expected, got table)
+false	tests/lua/natives.lua:3: bad argument #1 to 'sqrt' (number expected, got nil)
+false	2
+2	3	2.5
+-3	-2	2.5
+-8	-7	7.25
+-1	-0	0.25
+false	tests/lua/natives.lua:12: bad argument #1 to 'floor' (number expected, got boolean)
+1001	true
+10000	true
+false	tests/lua/natives.lua:33: bad argument #1 to 'setmetatable' (table expected, got number)
+false	tests/lua/natives.lua:33: bad argument #2 to 'setmetatable' (nil or table expected)
+held	false	tests/lua/natives.lua:33: cannot change a protected metatable
+nil
+number string nil table function boolean 
+nil	7	true	false	tests/lua/natives.lua:46: bad argument #1 to 'rawget' (table expected, got number)
+status 0

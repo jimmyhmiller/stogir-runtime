@@ -157,7 +157,7 @@
   (let [a (expansion-allocator)]
     (if (types/reference? t) (format a "(p/cast i64 {})" code)
       (match t
-        (Type::Int [] code) (Type::Any [] code) (Type::Constant [_] code) (Type::Maybe [_] code)
+        (Type::Int [] code) (Type::Native [] code) (Type::Any [] code) (Type::Constant [_] code) (Type::Maybe [_] code)
         (Type::Float [] (format a "(heap/bits {})" code))
         (Type::Truth [] (format a "(if {} 1 0)" code))
         (_ (tree/fail at "this cannot be remembered at a site"))))))
@@ -171,6 +171,7 @@
     (if (types/reference? t) (format a "(build/object-of b (p/cast (ptr heap/Object) {}))" word)
       (match t
         (Type::Int [] (format a "(build/int b {})" word))
+        (Type::Native [] (format a "(build/known b {})" word))
         (Type::Any [] (format a "(build/word-of b {})" word)) (Type::Constant [_] (format a "(build/word-of b {})" word))
         (Type::Maybe [_] (format a "(build/word-of b {})" word))
         (Type::Float [] (format a "(build/float b (heap/number {}))" word))
@@ -237,9 +238,10 @@
 ;;; to `missed`, as no later case may be tried before what this one finds is known.
 (defn built-case! [(to (mut Out)) (m (ptr Model)) (o Operation) (k i64)] (-> void)
   (let [a (expansion-allocator) c (get (.cases o) k) body (tree/child c 1) (mut refused) false (mut s) (declared m o run/BUILT)
-        keyed (keyed-of m o c) (mut out) (StringBuilder::new a) (mut open) 0 (mut words) 0 (mut keys) 0 (mut given-up) false (mut allocates) false]
+        keyed (keyed-of m o c) (mut out) (StringBuilder::new a) (mut open) 0 (mut words) 0 (mut keys) 0 (mut given-up) false (mut allocates) false (mut partial) false (mut wrote) false]
     (set! (.refused s) (p/cast (ptr bool) (mut refused)))
     (set! (.allocates s) (p/cast (ptr bool) (mut allocates)))
+    (set! (.wrote s) (p/cast (ptr bool) (mut wrote)))
     ; Each operand is given as a value, or as what compiled code knows it to be already.
     (format! (mut out) "(defn build-{}-{} [(b (ptr build/Builder)) " (.name o) k)
     (for [p (.params o)] (if (.rest p) (format! (mut out) "(w-{} (slice build/X)) " (.name p)) (format! (mut out) "(w-{} build/X) " (.name p))))
@@ -281,6 +283,8 @@
               (if refused
                   (do (push-str! (mut out) " (build/leave! b missed)") (set! given-up true))
                   (format! (mut out) " (build/need! b {} otherwise)" test))))))
+    ; What the guards found out holds; only the body may leave some to the runtime.
+    (set! (.partial s) (p/cast (ptr bool) (mut partial)))
     (let [(mut tried) (run/copy s) x (if given-up (run/made "" (Type::Nothing)) (run/made! (mut tried) body))]
       (proofs! (mut to) m o k)
       ; Where it gives up, or the error is the runtime's, it gives nothing. Done by the runtime, what it
@@ -297,24 +301,59 @@
         (not refused)
           (let [gives (if (types/same? (.type x) (Type::Nothing)) (format a "(do {} (build/word-of b heap/ABSENT))" (.code x)) (.code x))]
             ; What it makes is held till it is done (engine/heap.coil).
-            (if allocates
-                (format! (mut out) " (let [mark- (build/mark! b)] (build/release! b {} mark-))" gives)
-                (format! (mut out) " {}" gives)))
-        :else
-          (do (body-function! (mut to) m o k)
-              (format! (mut out) " (build/call! b {} [" (- (len (.called to)) 1))
-              (for [p (.params o)]
-                (if (.rest p) (format! (mut out) " (build/words! b v-{}) (build/int b (len v-{}))" (.name p) (.name p))
-                    (if (or (types/reference? (.type p)) (run/word? (.type p)))
-                        (format! (mut out) " (build/as-value b v-{} {} {})" (.name p) (truth-word m "True") (truth-word m "False"))
-                        ; A whole number, or code, is given as its word.
-                        (format! (mut out) " (build/x build/VALUE (.v v-{}))" (.name p)))))
-              (push-str! (mut out) "])"))))
+            (let [whole (if allocates (format a "(let [mark- (build/mark! b)] (build/release! b {} mark-))" gives) gives)]
+              ; Where some of it is left to the runtime, and that is come to often here, the runtime does it all.
+              (if partial
+                  (do (format! (mut out) " (if (.plain b) {}" (body-call! (mut to) m o k)) (format! (mut out) " {})" whole))
+                  (format! (mut out) " {}" whole))))
+        :else (format! (mut out) " {}" (body-call! (mut to) m o k))))
     (for [_ (range 0 open)] (push-str! (mut out) ")"))
     (push-str! (mut out) "))\n")
     (push-str! (mut (.text to)) (finish! (mut out)))))
 (defn truth-word [(m (ptr Model)) (name String)] (-> String)
   (let [i (model/constant-named (load m) name)] (if (< i 0) "heap/ABSENT" (run/constant-code i))))
+
+;;; The body done by the runtime, called from compiled code.
+(defn body-call! [(to (mut Out)) (m (ptr Model)) (o Operation) (k i64)] (-> String)
+  (let [(mut out) (StringBuilder::new (expansion-allocator))]
+    (body-function! (mut to) m o k)
+    (format! (mut out) "(build/call! b {} [" (- (len (.called to)) 1))
+    (for [p (.params o)]
+      (if (.rest p) (format! (mut out) " (build/words! b v-{}) (build/int b (len v-{}))" (.name p) (.name p))
+          (if (or (types/reference? (.type p)) (run/word? (.type p)))
+              (format! (mut out) " (build/as-value b v-{} {} {})" (.name p) (truth-word m "True") (truth-word m "False"))
+              ; A whole number, or code, is given as its word.
+              (format! (mut out) " (build/x build/VALUE (.v v-{}))" (.name p)))))
+    (push-str! (mut out) "])")
+    (finish! (mut out))))
+;;; The native functions that compiled code can do in place: `build-native` builds the one whose code
+;;; that is, given its operands, with `fill` for each there is not; and where it is none of these, the
+;;; runtime does the operation (`missed`).
+(defn natives-built! [(to (mut Out)) (m (ptr Model))] (-> void)
+  (let [a (expansion-allocator) (mut which) (StringBuilder::new a) (mut k) 0]
+    (for [f (.functions (load m))]
+      (when (.native f)
+        (let [(mut s) (run/scope m (Type::Any)) (mut refused) false (mut allocates) false (mut partial) false (mut wrote) false (mut text) (StringBuilder::new a) (mut rest) false]
+          (set! (.way s) run/BUILT)
+          (set! (.refused s) (p/cast (ptr bool) (mut refused)))
+          (set! (.allocates s) (p/cast (ptr bool) (mut allocates)))
+          (set! (.partial s) (p/cast (ptr bool) (mut partial)))
+          (set! (.wrote s) (p/cast (ptr bool) (mut wrote)))
+          (for [p (.params f)] (when (.rest p) (set! rest true)))
+          (when (not rest)
+            (format! (mut text) "(defn build-native-{} [(b (ptr build/Builder)) (w (slice build/X)) (fill build/X) (missed u32)] (-> build/X) (let [" k)
+            (for [i (range 0 (len (.params f)))]
+              (let [p (get (.params f) i)]
+                (run/declare! (mut s) (.name p) (Type::Any))
+                (format! (mut text) "(mut v-{}) (if (< {} (len w)) (get w {}) fill) " (.name p) i i)))
+            (let [x (run/made! (mut s) (.body f))]
+              (when (not (or refused (run/never? (.type x))))
+                (let [gives (if (types/same? (.type x) (Type::Nothing)) (format a "(do {} (build/word-of b heap/ABSENT))" (.code x)) (run/fit s (.body f) x (Type::Any)))]
+                  (format! (mut text) "] {}))\n" (if allocates (format a "(let [mark- (build/mark! b)] (build/release! b {} mark-))" gives) gives))
+                  (push-str! (mut (.text to)) (finish! (mut text)))
+                  (format! (mut which) "\n    (= code (program/native (fnptr-of native-{}))) (if (and (< (len w) {}) (= (.kind fill) build/NONE)) (do (build/leave! b missed) (build/word-of b heap/ABSENT)) (build-native-{} b w fill missed))" k (len (.params f)) k))))))
+        (set! k (+ k 1))))
+    (format! (mut (.text to)) "(defn build-native [(b (ptr build/Builder)) (code-x build/X) (w (slice build/X)) (fill build/X) (missed u32)] (-> build/X)\n  (let [code (if (.fixed code-x) (.word code-x) 0)]\n  (cond{}\n    :else (do (build/leave! b missed) (build/word-of b heap/ABSENT)))))\n" (finish! (mut which)))))
 
 ;;; The body alone, given the operands, whose guards have held: what they found is found again.
 (defn body-function! [(to (mut Out)) (m (ptr Model)) (o Operation) (k i64)] (-> void)
@@ -424,6 +463,7 @@
     (format! (mut (.text to)) "(defn gives-kind [(operation i64) (k i64)] (-> i64) (cond{} :else build/VALUE))\n" (finish! (mut (.kinds to))))
     (format! (mut (.text to)) "(defn proof [(operation i64) (k i64) (j i64)] (-> i64) (cond{} :else build/UNKNOWN))\n" (finish! (mut (.proofs to))))
     (truth! (mut to) m)
+    (natives-built! (mut to) m)
     (format! (mut (.text to)) "(const CALLED {})\n(defn called [(i i64)] (-> (ptr i8))\n  (cond" (len (.called to)))
     (for [i (range 0 (len (.called to)))] (format! (mut (.text to)) " (= i {}) (p/cast (ptr i8) (fnptr-of {}))" i (get (.called to) i)))
     (push-str! (mut (.text to)) " :else (panic \"compiled code calls no function {} of the runtime\" i)))\n")
