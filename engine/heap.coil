@@ -106,3 +106,13 @@
   (let [new (buffer! room fill)]
     (for [i (range 0 (min room (.room b)))] (store! (p/index (.at new) i) (load (p/index (.at b) i))))
     new))
+
+;;; ---- the rest of the vocabulary ----------------------------------------------------------------
+;;; The words a description is compiled to that are no operators of Coil's. engine/build.coil has
+;;; all of them too, and makes the instructions for them.
+(defn no? [(x bool)] (-> bool) (= x false))
+(defn is? [(v i64) (what i64)] (-> bool) (= v what))
+;;; Numbers by what they are, all else by what it is.
+(defn equal? [(a i64) (b i64)] (-> bool) (if (and (number? a) (number? b)) (= (number a) (number b)) (= a b)))
+(defn room [(b Buffer)] (-> i64) (.room b))
+(defn length [(b Bytes)] (-> i64) (.length b))

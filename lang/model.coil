@@ -26,13 +26,13 @@
   [(value String) (number String)                 ; the value's name, and that of its floating-point variant
    (constants (ArrayList String))
    (objects (ArrayList Kind)) (functions (ArrayList Function)) (operations (ArrayList Operation))
-   (truth (Option Node)) (show (Option Node))
+   (show (Option Node))
    (fields i64)])                                 ; how many there are in all: each is a kind of memory of its own
 
 (defn list [T] [] (-> (ArrayList T)) (ArrayList::new [T] (expansion-allocator)))
 (defn new [] (-> Model)
   (Model :value "" :number "" :constants (list [String]) :objects (list [Kind]) :functions (list [Function])
-         :operations (list [Operation]) :truth (None [Node]) :show (None [Node]) :fields 0))
+         :operations (list [Operation]) :show (None [Node]) :fields 0))
 
 (defn object-named [(m Model) (name String)] (-> i64)
   (let [(mut at) -1] (for [i (range 0 (len (.objects m)))] (when (= (.name (get (.objects m) i)) name) (set! at i))) at))
@@ -93,7 +93,10 @@
       (or (tree/tag? item "pure") (tree/tag? item "fn")) (function! (mut m) item)
       (tree/tag? item "native") (function! (mut m) item)
       (tree/tag? item "op") (operation! (mut m) item)
-      (tree/tag? item "truth") (set! (.truth m) (Some item))
+      (tree/tag? item "truth")
+        (let [(mut params) (list [Param])]
+          (push! (mut params) (Param :name (tree/name-of item) :type (Type::Any) :fixed false :rest false))
+          (push! (mut (.functions m)) (Function :name "truth" :pure true :native false :params params :gives (Type::Truth) :body (tree/child item 1) :at item)))
       (tree/tag? item "show") (set! (.show m) (Some item))
       :else (do))))
 

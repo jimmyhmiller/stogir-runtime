@@ -56,3 +56,7 @@
 (defn empty [(t Type)] (-> String) (if (reference? t) "0" "heap/ABSENT"))
 ;;; None, as a Coil expression of the type's own.
 (defn empty-value [(t Type)] (-> String) (if (reference? t) "(heap/no-object)" "heap/ABSENT"))
+;;; What it is in compiled code (engine/build.coil).
+(defn built [(t Type)] (-> String)
+  (match t (Type::Float [] "FLOAT") (Type::Many [_] "PAIR") (Type::Bytes [] "PAIR") (Type::Truth [] "TRUTH")
+    (_ (cond (reference? t) "REFERENCE" (match t (Type::Any [] true) (Type::Maybe [_] true) (_ false)) "VALUE" :else "INT"))))

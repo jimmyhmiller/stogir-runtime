@@ -13,14 +13,44 @@
 ;;; A name: what it is in Coil, and its type there, which is narrower than that of the Coil
 ;;; variable (`held`) where a test has said more.
 (defstruct Name [(name String) (code String) (type Type) (held Type)])
-(defstruct Scope [(m (ptr Model)) (names (ArrayList Name)) (gives Type)])
+;;; `way`: how the words of the vocabulary are said here: DONE is what engine/heap.coil does at once,
+;;; BUILT what engine/build.coil makes instructions of. Both have the same words.
+(const DONE "(heap/")
+(const BUILT "(build/")
+(defstruct Scope [(m (ptr Model)) (names (ArrayList Name)) (gives Type) (way String)])
+(defn built? [(s Scope)] (-> bool) (= (.way s) BUILT))
+;;; A word of the vocabulary, said of `with`.
+(defn does [(s Scope) (word String) (with String)] (-> String)
+  (if (operator? word)
+      (if (built? s) (format (expansion-allocator) "(build/{} b {})" (operator-name word) with)
+          (cond (= word "negative") (format (expansion-allocator) "(- {})" with)
+                (= word "==") (format (expansion-allocator) "(= {})" with)
+                (= word "^") (format (expansion-allocator) "(^ {})" with)
+                :else (format (expansion-allocator) "({} {})" word with)))
+      (said s word with)))
+;;; The operators, and what the builder calls each.
+(const OPERATORS ["+" "-" "*" "/" "%" "&" "^" "<<" ">>" "==" "!=" "<" ">" "<=" ">=" "negative"])
+(const OPERATOR-NAMES ["add" "subtract" "multiply" "divide" "remainder" "bits-and" "bits-xor" "left" "right" "same-number?" "other-number?" "less?" "greater?" "at-most?" "at-least?" "negative"])
+(defn operator? [(word String)] (-> bool) (let [(mut found) false] (for [o OPERATORS] (when (= o word) (set! found true))) found))
+(defn operator-name [(word String)] (-> String) (let [(mut found) ""] (for [i (range 0 (len OPERATORS))] (when (= (get OPERATORS i) word) (set! found (get OPERATOR-NAMES i)))) found))
+(defn said [(s Scope) (word String) (with String)] (-> String)
+  (format (expansion-allocator) "{}{} {}{})" (.way s) word (if (built? s) "b " "") with))
+;;; Something written down: itself where it is done at once.
+(defn literal [(s Scope) (kind String) (text String)] (-> String) (if (built? s) (does s kind text) text))
+;;; What is in a place.
+(defn loaded [(s Scope) (place String)] (-> String) (if (built? s) (does s "load" place) (format (expansion-allocator) "(load {})" place)))
+;;; Only a function of the runtime can do this; cases that need it are given one (cases.coil).
+(defn done-only [(s Scope) (n Node) (what String)] (-> void)
+  (when (built? s) (tree/fail n (format (expansion-allocator) "{} was to be built into compiled code, which only a function of the runtime can do" what))))
+(defn both [(a String) (b String)] (-> String) (format (expansion-allocator) "{} {}" a b))
+(defn digits [(n i64)] (-> String) (format (expansion-allocator) "{}" n))
 
 (defn cat [(a String) (b String)] (-> String) (format (expansion-allocator) "{}{}" a b))
 (defn nothing [] (-> Type) (Type::Nothing))
 
-(defn scope [(m (ptr Model)) (gives Type)] (-> Scope) (Scope :m m :names (list [Name]) :gives gives))
+(defn scope [(m (ptr Model)) (gives Type)] (-> Scope) (Scope :m m :names (list [Name]) :gives gives :way DONE))
 (defn copy [(s Scope)] (-> Scope)
-  (let [(mut names) (list [Name])] (for [n (.names s)] (push! (mut names) n)) (Scope :m (.m s) :names names :gives (.gives s))))
+  (let [(mut names) (list [Name])] (for [n (.names s)] (push! (mut names) n)) (Scope :m (.m s) :names names :gives (.gives s) :way (.way s))))
 (defn declare! [(s (mut Scope)) (name String) (type Type)] (-> String)
   ; A Coil name of its own, so that no name of a description is one of Coil's.
   (let [code (cat "v-" name)]
@@ -49,19 +79,19 @@
             (_ (fit s n x (load of)))))
         (Type::Any []
           (match is
-            (Type::Float [] (format a "(heap/bits {})" code))
+            (Type::Float [] (does s "bits" code))
             (Type::Truth [] (format a "(if {} {} {})" code (constant s n "True") (constant s n "False")))
-            (Type::Object [_] (format a "(heap/value {})" code))
+            (Type::Object [_] (does s "value" code))
             (Type::Constant [_] code)
-            (Type::Maybe [of] (if (types/reference? is) (format a "(heap/value (heap/there {}))" code) (format a "(heap/present {})" code)))
+            (Type::Maybe [of] (if (types/reference? is) (does s "value" (does s "there" code)) (does s "present" code)))
             (_ (mismatch s n is wanted))))
         (Type::Object [k]
           (match is
-            (Type::Maybe [of] (if (types/same? (load of) wanted) (format a "(heap/there {})" code)
-                                (match (load of) (Type::Any [] (format a "(heap/as-kind {} {})" code k)) (_ (mismatch s n is wanted)))))
-            (Type::Any [] (format a "(heap/as-kind {} {})" code k))
+            (Type::Maybe [of] (if (types/same? (load of) wanted) (does s "there" code)
+                                (match (load of) (Type::Any [] (does s "as-kind" (both code (digits k)))) (_ (mismatch s n is wanted)))))
+            (Type::Any [] (does s "as-kind" (both code (digits k))))
             (_ (mismatch s n is wanted))))
-        (Type::Float [] (if (word? is) (format a "(heap/as-number {})" code) (mismatch s n is wanted)))
+        (Type::Float [] (if (word? is) (does s "as-number" code) (mismatch s n is wanted)))
         (Type::Constant [_] (if (word? is) code (mismatch s n is wanted)))
         (_ (mismatch s n is wanted))))))
 ;;; Any value, or that or nothing: a word that says itself what it is.
@@ -88,7 +118,7 @@
 (defn made! [(s (mut Scope)) (whole Node)] (-> Made)
   (let [a (expansion-allocator) n (inner whole) t (tree/tag n)]
     (cond
-      (= t "number") (if (contains? (tree/text n) ".") (made (tree/text n) (Type::Float)) (made (tree/text n) (Type::Int)))
+      (= t "number") (if (contains? (tree/text n) ".") (made (literal s "float" (tree/text n)) (Type::Float)) (made (literal s "int" (tree/text n)) (Type::Int)))
       (= t "name") (name! s n)
       (= t "template") (template! (mut s) n)
       (= t "block") (block! (mut s) n)
@@ -100,7 +130,7 @@
       (= t "minus")
         (let [x (made! (mut s) (tree/child n 0))]
           (when (not (or (types/same? (.type x) (Type::Int)) (types/same? (.type x) (Type::Float)))) (tree/fail n "only a number has a negative"))
-          (made (format a "(- 0 {})" (.code x)) (.type x)))
+          (made (does s "negative" (.code x)) (.type x)))
       (= t "post") (post! (mut s) n)
       (= t "new") (new! (mut s) n)
       (= t "array")
@@ -111,9 +141,9 @@
 (defn name! [(s Scope) (n Node)] (-> Made)
   (let [name (tree/text n) k (model/constant-named (load (.m s)) name)]
     (cond (= name "none") (made "" (nothing))
-          (= name "true") (made "true" (Type::Truth))
-          (= name "false") (made "false" (Type::Truth))
-          (>= k 0) (made (constant-code k) (Type::Constant k))
+          (= name "true") (made (literal s "truth" "true") (Type::Truth))
+          (= name "false") (made (literal s "truth" "false") (Type::Truth))
+          (>= k 0) (made (literal s "word-of" (constant-code k)) (Type::Constant k))
           :else (let [x (look s n)]
                   (if (types/same? (.type x) (.held x))
                       (made (.code x) (.type x))
@@ -130,7 +160,7 @@
           (or (types/same? (.type x) (Type::Int)) (types/same? (.type x) (Type::Float)))
             (do (when (and (types/same? (.type x) (Type::Float)) (or (= how "&") (or (= how "^") (or (= how "<<") (= how ">>")))))
                   (tree/fail (get parts i) "this is of whole numbers only"))
-                (set! x (made (format a "({} {} {})" how (.code x) (fit s (get parts (+ i 1)) y (.type x))) (.type x))))
+                (set! x (made (does s how (both (.code x) (fit s (get parts (+ i 1)) y (.type x)))) (.type x))))
           :else (tree/fail (get parts (- i 1)) (format a "no arithmetic is done on {}" (types/text (load (.m s)) (.type x)))))
         (set! i (+ i 2))))
     x))
@@ -140,6 +170,12 @@
 (defn test! [(s (mut Scope)) (whole Node)] (-> String)
   (let [a (expansion-allocator) n (inner whole)]
     (cond
+      (and (built? s) (or (tree/tag? n "and") (tree/tag? n "or")))
+        (let [(mut x) ""]
+          (for [part (tree/children n)]
+            (let [(mut own) (copy s) y (test! (mut own) part)]
+              (set! x (if (= x "") y (does s (if (tree/tag? n "and") "all?" "any?") (both x y))))))
+          x)
       (tree/tag? n "and")
         (let [(mut out) (StringBuilder::new a)]
           (push-str! (mut out) "(and")
@@ -154,7 +190,7 @@
             (let [(mut own) (copy s)] (push-str! (mut out) " ") (push-str! (mut out) (test! (mut own) part))))
           (push-str! (mut out) ")")
           (finish! (mut out)))
-      (tree/tag? n "not") (let [(mut own) (copy s)] (format a "(not {})" (test! (mut own) (tree/child n 0))))
+      (tree/tag? n "not") (let [(mut own) (copy s)] (does s "no?" (test! (mut own) (tree/child n 0))))
       (tree/tag? n "test")
         (let [left (tree/child n 0) how (tree/child n 1) right (tree/child n 2)]
           (if (tree/tag? how "kind") (is! (mut s) left (model/type-of (load (.m s)) right) right)
@@ -166,29 +202,29 @@
     (cond
       (types/reference? (.type x))
         (match type
-          (Type::Nothing [] (format a "(heap/none? {})" (.code x)))
-          (_ (if (= (object-number type) (object-number (.type x))) (format a "(not (heap/none? {}))" (.code x)) (mismatch s at (.type x) type))))
+          (Type::Nothing [] (does s "none?" (.code x)))
+          (_ (if (= (object-number type) (object-number (.type x))) (does s "no?" (does s "none?" (.code x))) (mismatch s at (.type x) type))))
       word
         (match type
-          (Type::Nothing [] (format a "(= {} heap/ABSENT)" (.code x)))
-          (Type::Any [] (format a "(!= {} heap/ABSENT)" (.code x)))
-          (Type::Float [] (format a "(heap/number? {})" (.code x)))
-          (Type::Constant [i] (format a "(= {} {})" (.code x) (constant-code i)))
-          (Type::Object [i] (format a "(heap/kind? {} {})" (.code x) i))
+          (Type::Nothing [] (does s "is?" (both (.code x) "heap/ABSENT")))
+          (Type::Any [] (does s "no?" (does s "is?" (both (.code x) "heap/ABSENT"))))
+          (Type::Float [] (does s "number?" (.code x)))
+          (Type::Constant [i] (does s "is?" (both (.code x) (constant-code i))))
+          (Type::Object [i] (does s "kind?" (both (.code x) (digits i))))
           (_ (mismatch s at (.type x) type)))
       :else (tree/fail left (format a "this is always {}" (types/text (load (.m s)) (.type x)))))))
 
 (defn compare! [(s (mut Scope)) (left Node) (how String) (right Node)] (-> String)
   (let [a (expansion-allocator) x (made! (mut s) left) y (made! (mut s) right) equal (or (= how "==") (= how "!="))]
     (if (and (not (word? (.type y))) (or (types/same? (.type x) (Type::Int)) (types/same? (.type x) (Type::Float))))
-        (format a "({} {} {})" (if (= how "==") "=" how) (.code x) (fit s right y (.type x)))
+        (does s how (both (.code x) (fit s right y (.type x))))
         (let [same (cond
                      (not equal) (tree/fail left (format a "{} has no order" (types/text (load (.m s)) (.type x))))
                      (and (types/reference? (.type x)) (types/reference? (.type y)))
-                       (if (= (object-number (.type x)) (object-number (.type y))) (format a "(heap/same? {} {})" (.code x) (.code y)) (mismatch s right (.type y) (.type x)))
+                       (if (= (object-number (.type x)) (object-number (.type y))) (does s "same?" (both (.code x) (.code y))) (mismatch s right (.type y) (.type x)))
                      (types/same? (.type x) (Type::Bytes)) (format a "(text/same? {} {})" (.code x) (fit s right y (Type::Bytes)))
-                     :else (format a "(= {} {})" (fit s left x (Type::Any)) (fit s right y (Type::Any))))]
-          (if (= how "==") same (format a "(not {})" same))))))
+                     :else (does s "equal?" (both (fit s left x (Type::Any)) (fit s right y (Type::Any)))))]
+          (if (= how "==") same (does s "no?" same))))))
 
 ;;; What holds where the test `n` did.
 (defn learn! [(s (mut Scope)) (whole Node)] (-> void)
@@ -212,7 +248,11 @@
     (let [i (model/field-named m k field)]
       (when (< i 0) (tree/fail name (format a "a {} has no {}" (.name (get (.objects m) k)) field)))
       (let [type (.type (get (.fields (get (.objects m) k)) i))]
-        (made (format a "(heap/word [{}] {} {})" (types/coil type) (fit s at of (Type::Object k)) (field-place m k i)) type)))))
+        (let [object (fit s at of (Type::Object k)) f (get (.fields (get (.objects m) k)) i)]
+          (made (if (built? s)
+                    (does s "word" (format a "{} {} {} build/{}" object (field-place m k i) (.number f) (types/built type)))
+                    (format a "(heap/word [{}] {} {})" (types/coil type) object (field-place m k i)))
+                type))))))
 
 (defn post! [(s (mut Scope)) (n Node)] (-> Made)
   (let [a (expansion-allocator) parts (tree/children n) first (get parts 0)
@@ -222,22 +262,25 @@
       (let [part (get parts i)]
         (set! x
           (cond
-            (tree/tag? part "at") (let [e (element! (mut s) x part)] (made (format a "(load {})" (.code e)) (.type e)))
+            (tree/tag? part "at") (let [e (element! (mut s) x part)] (made (loaded s (.code e)) (.type e)))
             (tree/tag? part "dot")
               (match (.type x)
-                (Type::Many [_] (if (= (tree/name-of part) "room") (made (format a "(.room {})" (.code x)) (Type::Int)) (tree/fail part "of a buffer there is only its room")))
-                (Type::Bytes [] (if (= (tree/name-of part) "length") (made (format a "(.length {})" (.code x)) (Type::Int)) (tree/fail part "of a text there is only its length")))
-                (_ (let [p (place! (mut s) x n part)] (made (format a "(load {})" (.code p)) (.type p)))))
+                (Type::Many [_] (if (= (tree/name-of part) "room") (made (does s "room" (.code x)) (Type::Int)) (tree/fail part "of a buffer there is only its room")))
+                (Type::Bytes [] (if (= (tree/name-of part) "length") (made (does s "length" (.code x)) (Type::Int)) (tree/fail part "of a text there is only its length")))
+                (_ (let [p (place! (mut s) x n part)] (made (loaded s (.code p)) (.type p)))))
             :else (tree/fail part "only a function that has a name is called here")))))
     x))
 (defn element! [(s (mut Scope)) (of Made) (part Node)] (-> Made)
   (match (.type of)
     (Type::Many [type]
-      (let [address (format (expansion-allocator) "(heap/slot {} {})" (.code of) (wanted! (mut s) (tree/child part 0) (Type::Int)))]
-        (made (if (types/reference? (load type)) (format (expansion-allocator) "(heap/as-references {})" address) address) (load type))))
+      (let [address (does s "slot" (both (.code of) (wanted! (mut s) (tree/child part 0) (Type::Int))))]
+        (made (if (types/reference? (load type)) (does s "as-references" address) address) (load type))))
     (_ (tree/fail part "only a buffer has places"))))
 
 (defn call! [(s (mut Scope)) (name Node) (args Node)] (-> Made)
+  (if (and (built? s) (= (tree/text name) "truth")) (truth-in-place! (mut s) name args)
+  (do
+  (done-only s name "a call")
   (let [a (expansion-allocator) m (load (.m s)) f (model/function-named m (tree/text name)) given (tree/children args)
         (mut out) (StringBuilder::new a)]
     (if (= (tree/text name) "grown")
@@ -252,10 +295,18 @@
             (format! (mut out) "({}" (coil-name (.name to)))
             (for [i (range 0 (len given))] (format! (mut out) " {}" (wanted! (mut s) (get given i) (.type (get (.params to) i)))))
             (push-str! (mut out) ")")
-            (made (finish! (mut out)) (.gives to)))))))
+            (made (finish! (mut out)) (.gives to)))))))))
+;;; What the language takes for true is a test of a word or two, so compiled code does it itself.
+(defn truth-in-place! [(s (mut Scope)) (name Node) (args Node)] (-> Made)
+  (let [m (load (.m s)) f (get (.functions m) (model/function-named m "truth")) x (made! (mut s) (tree/child args 0)) (mut own) (scope (.m s) (Type::Truth))]
+    (set! (.way own) (.way s))
+    (if (types/same? (.type x) (Type::Truth)) x
+      (do (push! (mut (.names own)) (Name :name (.name (get (.params f) 0)) :code (.code x) :type (Type::Any) :held (Type::Any)))
+          (made (test! (mut own) (.body f)) (Type::Truth))))))
 (defn coil-name [(name String)] (-> String) (cat "fn-" name))
 
 (defn new! [(s (mut Scope)) (n Node)] (-> Made)
+  (done-only s n "a new object")
   (let [a (expansion-allocator) m (load (.m s)) k (model/object-named m (tree/name-of n)) (mut out) (StringBuilder::new a)]
     (when (< k 0) (tree/fail n "there is no object of this name"))
     (let [fields (.fields (get (.objects m) k)) given (tree/children n)]
@@ -277,6 +328,7 @@
 
 ;;; A text with others in it.
 (defn template! [(s (mut Scope)) (n Node)] (-> Made)
+  (done-only s n "a text")
   (let [a (expansion-allocator) (mut x) "" (mut any) false]
     (for [part (tree/children n)]
       (let [piece (if (tree/tag? part "chars") (format a "(text/of \"{}\")" (tree/raw part)) (shown! (mut s) (tree/child part 0)))]
@@ -300,6 +352,7 @@
                 (_ (match y (Type::Maybe [of] (if (types/same? (load of) x) y (mismatch s n y x))) (_ (Type::Any)))))))
 
 (defn if! [(s (mut Scope)) (n Node)] (-> Made)
+  (done-only s n "a choice")
   (let [a (expansion-allocator) (mut yes) (copy s) c (test! (mut yes) (tree/child n 0))]
     (learn! (mut yes) (tree/child n 0))
     (let [x (made! (mut yes) (tree/child n 1))]
@@ -348,11 +401,11 @@
         (let [parts (tree/children target) last (get parts (- (len parts) 1)) (mut x) (made! (mut s) (get parts 0))]
           (for [i (range 1 (- (len parts) 1))]
             (let [part (get parts i) p (if (tree/tag? part "at") (element! (mut s) x part) (place! (mut s) x target part))]
-              (set! x (made (format a "(load {})" (.code p)) (.type p)))))
+              (set! x (made (loaded s (.code p)) (.type p)))))
           (let [p (cond (tree/tag? last "at") (element! (mut s) x last)
                         (tree/tag? last "dot") (do (changes s x last) (place! (mut s) x target last))
                         :else (tree/fail last "nothing can be put into what a call gives"))]
-            (format a "(store! {} {})" (.code p) (wanted! (mut s) value (.type p))))))))
+            (let [x (wanted! (mut s) value (.type p))] (if (built? s) (does s "store" (both (.code p) x)) (format a "(store! {} {})" (.code p) x))))))))
 ;;; Only a field that says so changes.
 (defn changes [(s Scope) (of Made) (name Node)] (-> void)
   (let [m (load (.m s)) k (object-number (.type of))]

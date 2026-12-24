@@ -1,0 +1,12 @@
+;;; How a program that did something wrong ends.
+(module stogir-runtime.engine.fail)
+(import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
+(import "stogir-runtime.engine.heap" :as heap)
+(import "stogir-runtime.engine.text" :as text)
+
+(extern exit :cc (cc/NativeCc::C) [i32] (-> void))
+(defn stop! [(message heap/Bytes)] (-> never)
+  (text/print-to! (: 2 i32) (text/join message (text/of "\n")))
+  (exit (: 70 i32))
+  (unreachable))
